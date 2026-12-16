@@ -1,0 +1,10 @@
+.vscode/**
+src/**
+scripts/**
+test/**
+node_modules/**
+out/**/*.map
+out/devbridge.js
+out/host.js
+tsconfig.json
+**/*.ts

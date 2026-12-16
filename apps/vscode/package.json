@@ -1,0 +1,102 @@
+{
+  "name": "vscode-scp-gui",
+  "displayName": "VS Code SFTP & SCP GUI",
+  "description": "Dual-pane file transfer between your computer, SSH servers (SFTP) and Docker containers. Rust powered.",
+  "version": "1.0.0",
+  "publisher": "houzin",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/houzin/vscode-scp-gui"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "keywords": [
+    "sftp",
+    "scp",
+    "ssh",
+    "docker",
+    "file transfer",
+    "remote"
+  ],
+  "icon": "resources/icon.png",
+  "main": "./out/extension.js",
+  "activationEvents": [],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Transfers files with the permissions of the current user."
+    }
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "scpgui.open",
+        "title": "Open File Transfer in Editor",
+        "category": "SCP GUI",
+        "icon": "$(split-horizontal)"
+      },
+      {
+        "command": "scpgui.send",
+        "title": "Send to SCP GUI",
+        "category": "SCP GUI"
+      }
+    ],
+    "menus": {
+      "explorer/context": [
+        {
+          "command": "scpgui.send",
+          "group": "2_workspace"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "scpgui.open",
+          "when": "view == scpgui.view",
+          "group": "navigation"
+        }
+      ]
+    },
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "scpgui",
+          "title": "SCP GUI",
+          "icon": "resources/remote.svg"
+        }
+      ]
+    },
+    "views": {
+      "scpgui": [
+        {
+          "type": "webview",
+          "id": "scpgui.view",
+          "name": "File Transfer"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "bridge": "node scripts/build.mjs --bridge-only && node out/devbridge.js",
+    "test": "node scripts/build.mjs --bridge-only && node --test test/host.test.cjs",
+    "package": "node scripts/package.mjs",
+    "test:vscode": "node test/vscode-e2e.mjs"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.0",
+    "@types/node": "^22.0.0",
+    "@types/vscode": "^1.85.0",
+    "@types/ws": "^8.5.0",
+    "@vscode/test-electron": "^3.1.0",
+    "@vscode/vsce": "^3.2.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.7.0",
+    "ws": "^8.18.0"
+  }
+}
+

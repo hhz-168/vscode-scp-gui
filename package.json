@@ -1,0 +1,11 @@
+{
+  "name": "scpgui-workspace",
+  "private": true,
+  "workspaces": ["apps/ui", "apps/vscode"],
+  "scripts": {
+    "build:core": "cargo build --release -p scpgui-server",
+    "build:ui": "npm run build -w apps/ui",
+    "build:ext": "npm run build -w apps/vscode",
+    "test:ui": "npm test -w apps/ui"
+  }
+}

@@ -1,0 +1,15 @@
+/target
+node_modules
+dist
+out
+media
+bin
+.vscode-test
+*.vsix
+test-results
+playwright-report
+apps/vscode/media
+apps/vscode/bin
+# test containers: generated keys
+tests/env/keys
+tests/env/authorized_keys

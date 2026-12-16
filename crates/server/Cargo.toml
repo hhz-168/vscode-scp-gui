@@ -1,0 +1,28 @@
+[package]
+name = "scpgui-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "scpgui_server"
+path = "src/lib.rs"
+
+[[bin]]
+name = "scpgui-core"
+path = "src/main.rs"
+
+[dependencies]
+scpgui-core.workspace = true
+scpgui-sftp.workspace = true
+scpgui-docker.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+futures.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+tempfile.workspace = true
