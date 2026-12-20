@@ -186,9 +186,12 @@ pub(crate) async fn dispatch(s: &Server, method: &str, params: Value) -> Result<
         "transfer.start" => {
             let p: StartParams = parse(params)?;
             let (src, dst) = (s.backend(&p.from)?, s.backend(&p.to)?);
-            // Docker uses one HTTP request per file, keep the default modest.
+            // Docker uses one HTTP request per file, SCP opens one SSH channel per file; keep default modest.
             let default_conc = match (src.kind(), dst.kind()) {
-                (BackendKind::Docker, _) | (_, BackendKind::Docker) => 4,
+                (BackendKind::Docker, _)
+                | (_, BackendKind::Docker)
+                | (BackendKind::Scp, _)
+                | (_, BackendKind::Scp) => 4,
                 _ => 6,
             };
             let req = TransferRequest {

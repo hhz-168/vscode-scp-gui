@@ -63,6 +63,7 @@ pub struct WriteMeta {
 pub enum BackendKind {
     Local,
     Sftp,
+    Scp,
     Docker,
 }
 

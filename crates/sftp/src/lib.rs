@@ -1,8 +1,10 @@
 //! SFTP backend on top of the pure Rust `russh` / `russh-sftp` stack.
 
 mod connect;
+mod scp;
 
 pub use connect::connect_ssh;
+pub use scp::ScpBackend;
 
 use async_trait::async_trait;
 use russh::client::Handle;
@@ -335,5 +337,108 @@ impl SftpBackend {
     #[doc(hidden)]
     pub async fn is_dir(&self, path: &str) -> bool {
         self.dir_exists(path).await
+    }
+}
+
+/// An SSH connection using SFTP, or SCP when the server has no SFTP subsystem.
+pub enum SshBackend {
+    Sftp(Box<SftpBackend>),
+    Scp(ScpBackend),
+}
+
+impl SshBackend {
+    pub fn label(&self) -> &str {
+        match self {
+            Self::Sftp(b) => b.label(),
+            Self::Scp(b) => b.label(),
+        }
+    }
+}
+
+#[async_trait]
+impl Backend for SshBackend {
+    fn kind(&self) -> BackendKind {
+        match self {
+            Self::Sftp(b) => b.kind(),
+            Self::Scp(b) => b.kind(),
+        }
+    }
+    fn sep(&self) -> char {
+        match self {
+            Self::Sftp(b) => b.sep(),
+            Self::Scp(b) => b.sep(),
+        }
+    }
+    async fn home(&self) -> Result<String> {
+        match self {
+            Self::Sftp(b) => b.home().await,
+            Self::Scp(b) => b.home().await,
+        }
+    }
+    fn join(&self, base: &str, name: &str) -> String {
+        match self {
+            Self::Sftp(b) => b.join(base, name),
+            Self::Scp(b) => b.join(base, name),
+        }
+    }
+    fn parent(&self, path: &str) -> Option<String> {
+        match self {
+            Self::Sftp(b) => b.parent(path),
+            Self::Scp(b) => b.parent(path),
+        }
+    }
+    fn normalize(&self, path: &str) -> String {
+        match self {
+            Self::Sftp(b) => b.normalize(path),
+            Self::Scp(b) => b.normalize(path),
+        }
+    }
+    async fn list(&self, path: &str) -> Result<Listing> {
+        match self {
+            Self::Sftp(b) => b.list(path).await,
+            Self::Scp(b) => b.list(path).await,
+        }
+    }
+    async fn stat(&self, path: &str) -> Result<Entry> {
+        match self {
+            Self::Sftp(b) => b.stat(path).await,
+            Self::Scp(b) => b.stat(path).await,
+        }
+    }
+    async fn mkdir(&self, path: &str) -> Result<()> {
+        match self {
+            Self::Sftp(b) => b.mkdir(path).await,
+            Self::Scp(b) => b.mkdir(path).await,
+        }
+    }
+    async fn remove(&self, path: &str, recursive: bool) -> Result<()> {
+        match self {
+            Self::Sftp(b) => b.remove(path, recursive).await,
+            Self::Scp(b) => b.remove(path, recursive).await,
+        }
+    }
+    async fn rename(&self, from: &str, to: &str) -> Result<()> {
+        match self {
+            Self::Sftp(b) => b.rename(from, to).await,
+            Self::Scp(b) => b.rename(from, to).await,
+        }
+    }
+    async fn read(&self, path: &str) -> Result<ReadHandle> {
+        match self {
+            Self::Sftp(b) => b.read(path).await,
+            Self::Scp(b) => b.read(path).await,
+        }
+    }
+    async fn write(&self, path: &str, meta: &WriteMeta, reader: BoxRead) -> Result<()> {
+        match self {
+            Self::Sftp(b) => b.write(path, meta, reader).await,
+            Self::Scp(b) => b.write(path, meta, reader).await,
+        }
+    }
+    async fn close(&self) {
+        match self {
+            Self::Sftp(b) => b.close().await,
+            Self::Scp(b) => b.close().await,
+        }
     }
 }

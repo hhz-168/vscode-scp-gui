@@ -462,3 +462,97 @@ async fn connection_loss_is_reported() {
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     assert!(rpc.saw_event("conn.lost"));
 }
+
+#[tokio::test]
+async fn scp_fallback_when_sftp_subsystem_is_missing() {
+    if skip(
+        container_up("scpgui-test-sshd-nosftp"),
+        "scpgui-test-sshd-nosftp container (127.0.0.1:2223)",
+    ) {
+        return;
+    }
+    let rpc = Rpc::start();
+    let tmp = tempfile::tempdir().unwrap();
+    let mut spec = ssh_spec(&tmp.path().join("kh"));
+    spec["port"] = json!(2223);
+    let id = open_ssh(&rpc, spec).await;
+
+    let info = rpc.ok("conn.info", json!({ "id": id })).await;
+    assert_eq!(info["kind"], "scp", "expected SCP fallback, got {info}");
+    assert_eq!(info["home"], "/home/tester");
+
+    let work = "/home/tester/scp-e2e";
+    let _ = rpc
+        .call("fs.remove", json!({ "conn": id, "paths": [work] }))
+        .await;
+    rpc.ok("fs.mkdir", json!({ "conn": id, "path": work }))
+        .await;
+    assert_eq!(
+        rpc.err_code("fs.mkdir", json!({ "conn": id, "path": work }))
+            .await,
+        "already_exists"
+    );
+
+    // upload a tree with hostile filenames, spaces, unicode, binary, nested dirs
+    let src = tmp.path().join("tree");
+    write_tree(&src);
+    let (sum, _) = rpc
+        .transfer("local", &id, vec![s(&src)], work, "overwrite")
+        .await;
+    assert_eq!(sum["failed"].as_array().unwrap().len(), 0, "{sum}");
+    assert_eq!(sum["files_done"], 6);
+
+    // rename & refuse overwrite
+    let f1 = format!("{work}/tree/a.txt");
+    let f2 = format!("{work}/tree/renamed.txt");
+    rpc.ok("fs.rename", json!({ "conn": id, "from": f1, "to": f2 }))
+        .await;
+    rpc.ok("fs.rename", json!({ "conn": id, "from": f2, "to": f1 }))
+        .await;
+
+    // download back and compare byte-for-byte
+    let back = tmp.path().join("back");
+    std::fs::create_dir_all(&back).unwrap();
+    let (sum, _) = rpc
+        .transfer(
+            &id,
+            "local",
+            vec![format!("{work}/tree")],
+            &s(&back),
+            "overwrite",
+        )
+        .await;
+    assert_eq!(sum["failed"].as_array().unwrap().len(), 0, "{sum}");
+    assert_eq!(tree_snapshot(&src), tree_snapshot(&back.join("tree")));
+
+    // 16 MiB binary roundtrip
+    let big = tmp.path().join("big.bin");
+    let data: Vec<u8> = (0..(16 << 20)).map(|i| (i * 31 + 7) as u8).collect();
+    std::fs::write(&big, &data).unwrap();
+    let (sum, _) = rpc
+        .transfer("local", &id, vec![s(&big)], work, "overwrite")
+        .await;
+    assert_eq!(sum["failed"].as_array().unwrap().len(), 0, "{sum}");
+    let out = tmp.path().join("big-back");
+    std::fs::create_dir_all(&out).unwrap();
+    let (sum, _) = rpc
+        .transfer(
+            &id,
+            "local",
+            vec![format!("{work}/big.bin")],
+            &s(&out),
+            "overwrite",
+        )
+        .await;
+    assert_eq!(sum["failed"].as_array().unwrap().len(), 0, "{sum}");
+    assert_eq!(std::fs::read(out.join("big.bin")).unwrap(), data);
+
+    // cleanup
+    rpc.ok("fs.remove", json!({ "conn": id, "paths": [work] }))
+        .await;
+    assert_eq!(
+        rpc.err_code("fs.stat", json!({ "conn": id, "path": work }))
+            .await,
+        "not_found"
+    );
+}

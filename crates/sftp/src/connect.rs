@@ -1,6 +1,6 @@
 //! SSH connection setup: host key verification and authentication.
 
-use crate::{map_err, SftpBackend, SshHandle};
+use crate::{ScpBackend, SftpBackend, SshBackend, SshHandle};
 use russh::client::{self, AuthResult, KeyboardInteractiveAuthResponse};
 use russh::keys::agent::client::AgentClient;
 use russh::keys::{self, HashAlg, PrivateKeyWithHashAlg, PublicKey};
@@ -278,8 +278,8 @@ fn expand(p: &str) -> String {
     p.to_string()
 }
 
-/// Open an SSH connection + SFTP subsystem.
-pub async fn connect_ssh(spec: &SshSpec) -> Result<SftpBackend> {
+/// Open an SSH connection: tries the SFTP subsystem first and falls back to SCP when SFTP is unavailable.
+pub async fn connect_ssh(spec: &SshSpec) -> Result<SshBackend> {
     let issue = Arc::new(Mutex::new(None));
     let handler = Client {
         host: spec.host.clone(),
@@ -344,33 +344,35 @@ pub async fn connect_ssh(spec: &SshSpec) -> Result<SftpBackend> {
         )));
     }
 
+    let label = format!("{}@{}", spec.username, spec.host);
     let channel = handle
         .channel_open_session()
         .await
         .map_err(|e| Error::connection(format!("Cannot open channel: {e}")))?;
-    channel.request_subsystem(true, "sftp").await.map_err(|e| {
-        Error::new(
-            ErrorCode::Unsupported,
-            format!("The server refused the SFTP subsystem: {e}"),
+    if channel.request_subsystem(true, "sftp").await.is_ok() {
+        let cfg = SftpConfig {
+            request_timeout_secs: 60,
+            max_concurrent_reads: 32,
+            max_concurrent_writes: 32,
+            ..Default::default()
+        };
+        if let Ok(Ok(sftp)) = tokio::time::timeout(
+            Duration::from_secs(5),
+            SftpSession::new_with_config(channel.into_stream(), cfg),
         )
-    })?;
-    let cfg = SftpConfig {
-        request_timeout_secs: 60,
-        max_concurrent_reads: 32,
-        max_concurrent_writes: 32,
-        ..Default::default()
-    };
-    let sftp = SftpSession::new_with_config(channel.into_stream(), cfg)
         .await
-        .map_err(|e| map_err(e, "sftp init"))?;
-    let home = sftp
-        .canonicalize(".")
-        .await
-        .unwrap_or_else(|_| "/".to_string());
-    Ok(SftpBackend::new(
-        sftp,
-        handle,
-        home,
-        format!("{}@{}", spec.username, spec.host),
-    ))
+        {
+            let home = sftp
+                .canonicalize(".")
+                .await
+                .unwrap_or_else(|_| "/".to_string());
+            return Ok(SshBackend::Sftp(Box::new(SftpBackend::new(
+                sftp, handle, home, label,
+            ))));
+        }
+    }
+
+    tracing::info!("SFTP subsystem unavailable on {label}, falling back to SCP");
+    let scp = ScpBackend::connect(handle, label).await?;
+    Ok(SshBackend::Scp(scp))
 }

@@ -1,5 +1,5 @@
 export type Kind = 'file' | 'dir' | 'symlink' | 'other';
-export type BackendKind = 'local' | 'sftp' | 'docker';
+export type BackendKind = 'local' | 'sftp' | 'scp' | 'docker';
 
 export interface Entry {
   name: string;

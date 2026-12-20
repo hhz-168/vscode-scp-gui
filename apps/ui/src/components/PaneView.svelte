@@ -22,7 +22,7 @@
   const crumbs = $derived(breadcrumbs(pane.path, pane.conn.sep));
   const other = $derived(app.panes[1 - pane.index]);
   const totalSelectedSize = $derived(pane.selectedEntries.reduce((s, e) => s + (isDir(e) ? 0 : e.size), 0));
-  const connIcon = $derived(pane.conn.kind === 'docker' ? 'box' : pane.conn.kind === 'sftp' ? 'server' : 'computer');
+  const connIcon = $derived(pane.conn.kind === 'docker' ? 'box' : pane.conn.kind === 'sftp' || pane.conn.kind === 'scp' ? 'server' : 'computer');
 
   $effect(() => {
     if (editing && pathInput) {
