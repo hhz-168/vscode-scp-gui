@@ -11,7 +11,7 @@ import type {
   TransferEvent,
 } from './types';
 import { dialogs, toasts } from './dialogs.svelte';
-import { filterEntries, joinPath, sortEntries, type SortKey } from './util';
+import { filterEntries, formatSize, isDir, joinPath, sortEntries, type SortKey } from './util';
 import { i18n, t } from './i18n.svelte';
 import PromptDialog from '../components/PromptDialog.svelte';
 import ConfirmDialog from '../components/ConfirmDialog.svelte';
@@ -184,6 +184,27 @@ export interface Job {
   startedAt: number;
 }
 
+/* ------------------------------------------------------------------ editing */
+
+/** Files larger than this are not opened for editing (copy them instead). */
+const EDIT_MAX = 20 * 1024 * 1024;
+
+/** A remote file open in the editor; every save is uploaded back to `remotePath`. */
+interface EditSession {
+  conn: Conn;
+  remoteDir: string;
+  remotePath: string;
+  name: string;
+  /** private temp folder holding the local copy; removed when the editor tab closes */
+  localDir: string;
+  localPath: string;
+  /** remote mtime as last seen; a different value on save means someone else changed the file */
+  mtime: number;
+  busy: boolean;
+  again: boolean;
+  closed: boolean;
+}
+
 /* ------------------------------------------------------------------ persisted ui state */
 
 interface PaneState {
@@ -212,6 +233,7 @@ class App {
   profiles = $state.raw<Profile[]>([]);
   jobs = $state.raw<Job[]>([]);
   mru = $state.raw<Record<string, number>>({});
+  private editSessions = new Map<string, EditSession>();
   private jobMap = new Map<string, Job>();
   private saveTimer: ReturnType<typeof setTimeout> | undefined;
   private restored = false;
@@ -323,6 +345,8 @@ class App {
         rpc.failAll(e.message);
       });
       rpc.on('host.send', (e: { paths: string[] }) => void this.revealLocal(e.paths));
+      rpc.on('host.editor.saved', (e: { session: string }) => this.onEditorSaved(e.session));
+      rpc.on('host.editor.closed', (e: { session: string }) => this.onEditorClosed(e.session));
 
       paneChanged = () => this.saveSoon();
       for (const p of this.panes) p.conn = this.local;
@@ -597,7 +621,7 @@ class App {
   async transfer(from: Pane, to: Pane, names: string[], destDir: string = to.path): Promise<void> {
     if (!names.length) return;
     const title = names.length === 1 ? names[0] : t('transfer.nItems', { n: names.length });
-    await this.transferPaths(from.conn, to, names.map((n) => from.pathOf(n)), destDir, title);
+    await this.transferPaths(from.conn, to.conn, names.map((n) => from.pathOf(n)), destDir, title, to);
   }
 
   /** Upload local absolute paths (e.g. dropped from the VS Code explorer) into `destDir` of `to`. */
@@ -605,27 +629,40 @@ class App {
     if (!paths.length) return;
     const base = (p: string) => p.slice(Math.max(p.lastIndexOf('\\'), p.lastIndexOf('/')) + 1);
     const title = paths.length === 1 ? base(paths[0]) : t('transfer.nItems', { n: paths.length });
-    await this.transferPaths(this.local, to, paths, destDir, title);
+    await this.transferPaths(this.local, to.conn, paths, destDir, title, to);
   }
 
-  private async transferPaths(fromConn: Conn, to: Pane, sources: string[], destDir: string, title: string): Promise<void> {
-    const toConn = to.conn;
+  /**
+   * Start a transfer and return its job id (null when nothing started). `to` is the pane shown
+   * afterwards; `silent` skips the conflict dialog and overwrites (used by edit-and-save).
+   */
+  private async transferPaths(
+    fromConn: Conn,
+    toConn: Conn,
+    sources: string[],
+    destDir: string,
+    title: string,
+    to: Pane | null,
+    silent = false,
+  ): Promise<string | null> {
     if (fromConn.lost || toConn.lost) {
       toasts.show(t('err.connLost'), 'error');
-      return;
+      return null;
     }
     let conflict: ConflictPolicy = 'overwrite';
     try {
-      const conflicts = await rpc.call<ConflictInfo[]>('transfer.preflight', {
-        from: fromConn.id,
-        to: toConn.id,
-        sources,
-        dest_dir: destDir,
-      });
-      if (conflicts.length) {
-        const choice = await dialogs.open<ConflictPolicy | null>(ConflictDialog, { conflicts, total: sources.length });
-        if (!choice) return;
-        conflict = choice;
+      if (!silent) {
+        const conflicts = await rpc.call<ConflictInfo[]>('transfer.preflight', {
+          from: fromConn.id,
+          to: toConn.id,
+          sources,
+          dest_dir: destDir,
+        });
+        if (conflicts.length) {
+          const choice = await dialogs.open<ConflictPolicy | null>(ConflictDialog, { conflicts, total: sources.length });
+          if (!choice) return null;
+          conflict = choice;
+        }
       }
       const r = await rpc.call<{ job: string }>('transfer.start', {
         from: fromConn.id,
@@ -639,13 +676,163 @@ class App {
       job.fromConn = fromConn.id;
       job.toConn = toConn.id;
       job.route = `${fromConn.name} → ${toConn.name}`;
-      job.toPane = to.index;
+      job.toPane = to?.index ?? this.active;
       job.destDir = destDir;
       this.commit(job);
       if (job.phase === 'done') for (const p of this.panes) if (p.conn.id === job.toConn && p.path === destDir) void p.refresh();
+      return r.job;
+    } catch (e) {
+      toasts.show(errMsg(e), 'error');
+      return null;
+    }
+  }
+
+  private doneWaiters = new Map<string, (s: Summary) => void>();
+
+  /** Resolves with the summary once the job has finished (immediately if it already has). */
+  private waitJob(id: string): Promise<Summary> {
+    const j = this.jobMap.get(id);
+    if (j?.phase === 'done' && j.summary) return Promise.resolve(j.summary);
+    return new Promise((resolve) => this.doneWaiters.set(id, resolve));
+  }
+
+  /* ---------------------------------------------------------- editing */
+
+  /**
+   * Double-click / Enter on a file. Local files open in the editor directly. Remote files are
+   * copied to a private temp folder, opened, and uploaded again on every save.
+   */
+  async editFile(pane: Pane, entry: Entry): Promise<void> {
+    if (isDir(entry)) return;
+    const path = pane.pathOf(entry.name);
+    if (pane.conn === this.local) {
+      await this.openEditor(path);
+      return;
+    }
+    if (pane.conn.lost) {
+      toasts.show(t('err.connLost'), 'error');
+      return;
+    }
+    if (entry.size > EDIT_MAX) {
+      toasts.show(t('edit.tooLarge', { size: formatSize(EDIT_MAX) }), 'error');
+      return;
+    }
+    try {
+      // the version we are about to copy: later saves compare against this
+      const baseline = (await rpc.call<{ mtime: number }>('fs.stat', { conn: pane.conn.id, path })).mtime;
+      const dir = await rpc.call<string>('host.tempDir');
+      const jobId = await this.transferPaths(pane.conn, this.local, [path], dir, entry.name, null, true);
+      if (!jobId) {
+        void this.removeLocal(dir);
+        return;
+      }
+      const summary = await this.waitJob(jobId);
+      if (summary.failed.length || summary.cancelled) {
+        void this.removeLocal(dir);
+        return;
+      }
+      const localPath = joinPath(dir, entry.name, this.local.sep);
+      const { session } = await rpc.call<{ session: string }>('host.editor.open', { path: localPath });
+      this.editSessions.set(session, {
+        conn: pane.conn,
+        remoteDir: pane.path,
+        remotePath: path,
+        name: entry.name,
+        localDir: dir,
+        localPath,
+        mtime: baseline,
+        busy: false,
+        again: false,
+        closed: false,
+      });
+      toasts.show(t('edit.opened', { name: entry.name, conn: pane.conn.name }), 'info', 6000);
     } catch (e) {
       toasts.show(errMsg(e), 'error');
     }
+  }
+
+  private async openEditor(path: string) {
+    try {
+      await rpc.call('host.editor.open', { path });
+    } catch (e) {
+      toasts.show(errMsg(e), 'error');
+    }
+  }
+
+  private onEditorSaved(session: string) {
+    const s = this.editSessions.get(session);
+    if (!s) return;
+    if (s.busy) s.again = true; // saved again while uploading: one more pass afterwards
+    else void this.syncBack(s);
+  }
+
+  private onEditorClosed(session: string) {
+    const s = this.editSessions.get(session);
+    if (!s) return;
+    this.editSessions.delete(session);
+    s.closed = true;
+    // a running upload still finishes (the last save must not be lost); cleanup follows it
+    if (!s.busy) void this.endEdit(s);
+  }
+
+  private async syncBack(s: EditSession) {
+    s.busy = true;
+    try {
+      do {
+        s.again = false;
+        await this.uploadEdit(s);
+      } while (s.again);
+    } finally {
+      s.busy = false;
+      if (s.closed) void this.endEdit(s);
+    }
+  }
+
+  private async uploadEdit(s: EditSession) {
+    if (s.conn.lost) {
+      toasts.show(t('edit.saveFailed', { name: s.name }), 'error', 8000);
+      return;
+    }
+    try {
+      const now = await rpc
+        .call<{ mtime: number }>('fs.stat', { conn: s.conn.id, path: s.remotePath })
+        .then((r) => r.mtime)
+        .catch((e) => {
+          if (e instanceof RpcError && e.code === 'not_found') return null; // deleted meanwhile: just recreate it
+          throw e;
+        });
+      if (now !== null && now !== s.mtime) {
+        const ok = await dialogs.open<boolean>(ConfirmDialog, {
+          title: t('edit.changedTitle'),
+          message: t('edit.changed', { name: s.name }),
+          okText: t('edit.overwrite'),
+          danger: true,
+        });
+        if (!ok) {
+          toasts.show(t('edit.kept', { name: s.name }), 'info', 8000);
+          return;
+        }
+      }
+      const jobId = await this.transferPaths(this.local, s.conn, [s.localPath], s.remoteDir, s.name, null, true);
+      if (!jobId) return;
+      const summary = await this.waitJob(jobId);
+      if (summary.failed.length || summary.cancelled) {
+        toasts.show(t('edit.saveFailed', { name: s.name }), 'error', 8000);
+        return;
+      }
+      s.mtime = (await rpc.call<{ mtime: number }>('fs.stat', { conn: s.conn.id, path: s.remotePath })).mtime;
+      toasts.show(t('edit.saved', { name: s.name, conn: s.conn.name }), 'success', 3000);
+    } catch (e) {
+      toasts.show(`${t('edit.saveFailed', { name: s.name })}: ${errMsg(e)}`, 'error', 8000);
+    }
+  }
+
+  private async endEdit(s: EditSession) {
+    await this.removeLocal(s.localDir);
+  }
+
+  private async removeLocal(dir: string) {
+    await rpc.call('fs.remove', { conn: this.local.id, paths: [dir], recursive: true }).catch(() => {});
   }
 
   /** Show a finished job's destination folder, preferring a pane already on that connection. */
@@ -727,6 +914,9 @@ class App {
     j.current = [];
     this.commit(j);
     for (const p of this.panes) if (p.conn.id === j.toConn && p.path === j.destDir) void p.refresh();
+    const waiter = this.doneWaiters.get(id);
+    this.doneWaiters.delete(id);
+    waiter?.(summary);
     if (summary.failed.length) toasts.show(t('toast.transferFailed', { n: summary.failed.length }), 'error');
     else if (summary.cancelled) toasts.show(t('toast.transferCancelled'), 'info');
     else toasts.show(t('toast.transferDone', { name: j.title }), 'success');

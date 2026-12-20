@@ -2,13 +2,19 @@ import { expect, test, type Locator, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 /* ---------------------------------------------------------------- helpers */
 
 const pane = (page: Page, i: number) => page.locator('section.pane').nth(i);
 const row = (p: Locator, name: string) => p.locator(`.row[data-name="${name}"]`);
+
+/** every path the (fake) editor was asked to open, in order */
+const editorOpened = (): string[] => {
+  const log = process.env.SCPGUI_FAKE_EDITOR!;
+  return existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter(Boolean) : [];
+};
 
 async function goTo(page: Page, i: number, path: string) {
   const p = pane(page, i);
@@ -266,7 +272,7 @@ test('drag and drop between panes, also onto a folder row', async ({ page }) => 
   rmSync(dst, { recursive: true, force: true });
 });
 
-test('keyboard conveniences: type-ahead, Tab, Enter sends files, menus show shortcuts', async ({ page }) => {
+test('keyboard conveniences: type-ahead, Tab, Enter edits, Ctrl+arrow copies, menus show shortcuts', async ({ page }) => {
   const src = tmp('kb-src-');
   const dst = tmp('kb-dst-');
   for (const n of ['apple.txt', 'banana.txt', 'blueberry.txt', 'cherry.txt']) writeFileSync(join(src, n), n);
@@ -289,16 +295,21 @@ test('keyboard conveniences: type-ahead, Tab, Enter sends files, menus show shor
   await page.keyboard.press('b');
   await expect(row(left, 'blueberry.txt')).toHaveAttribute('aria-selected', 'true');
 
-  // Enter on a file sends it to the other pane
-  await page.keyboard.press('Enter');
+  // Ctrl+arrow copies the selection to the other pane
+  await page.keyboard.press('Control+ArrowRight');
   await waitJobs(page, 1);
   expect(readFileSync(join(dst, 'blueberry.txt'), 'utf8')).toBe('blueberry.txt');
   await expect(page.getByTestId('job')).toContainText('This computer → This computer');
 
-  // double-click a file does the same
+  // Enter and double-click open a local file in the editor instead (no transfer)
+  const opened = editorOpened().length;
+  await page.keyboard.press('Enter');
+  await expect.poll(() => editorOpened().length).toBe(opened + 1);
+  expect(editorOpened().at(-1)).toContain('blueberry.txt');
   await row(left, 'apple.txt').dblclick();
-  await waitJobs(page, 2);
-  expect(existsSync(join(dst, 'apple.txt'))).toBe(true);
+  await expect.poll(() => editorOpened().length).toBe(opened + 2);
+  expect(editorOpened().at(-1)).toContain('apple.txt');
+  await expect(page.getByTestId('job')).toHaveCount(1);
 
   // Escape clears the selection, Tab moves to the other pane
   await left.getByRole('listbox').focus();
@@ -532,6 +543,55 @@ test.describe('docker', () => {
     docker('exec', 'scpgui-test-debian', 'rm', '-rf', '/tmp/ui-e2e');
     rmSync(local, { recursive: true, force: true });
     rmSync(back, { recursive: true, force: true });
+  });
+
+  test('double-click a remote file edits it: every save goes back, changes on the server are asked about', async ({ page }) => {
+    docker('exec', 'scpgui-test-debian', 'sh', '-c', 'rm -rf /tmp/ui-edit && mkdir -p /tmp/ui-edit && echo original > /tmp/ui-edit/note.txt');
+
+    await boot(page);
+    await openManager(page, 1);
+    await page.getByTestId('new-docker').click();
+    await page.getByTestId('f-container').fill('scpgui-test-debian');
+    await page.getByTestId('connect').click();
+    await expect(page.getByTestId('conn-picker-1')).toContainText('scpgui-test-debian');
+    await goTo(page, 1, '/tmp/ui-edit');
+    const remote = pane(page, 1);
+
+    // double-click downloads a copy to a temp folder and opens it
+    const before = editorOpened().length;
+    await row(remote, 'note.txt').dblclick();
+    await expect.poll(() => editorOpened().length).toBe(before + 1);
+    const local = editorOpened().at(-1)!;
+    expect(local).toContain('scpgui-edit-');
+    expect(readFileSync(local, 'utf8')).toBe('original\n');
+    await waitJobs(page, 1);
+
+    // saving in the editor uploads the new content
+    writeFileSync(local, 'edited in the editor\n');
+    await waitJobs(page, 2);
+    expect(docker('exec', 'scpgui-test-debian', 'cat', '/tmp/ui-edit/note.txt')).toBe('edited in the editor');
+
+    // someone changes the file on the server meanwhile: asked before overwriting
+    await new Promise((r) => setTimeout(r, 1100)); // mtimes have one-second resolution
+    docker('exec', 'scpgui-test-debian', 'sh', '-c', 'echo from-server > /tmp/ui-edit/note.txt');
+    writeFileSync(local, 'second edit\n');
+    const dlg = page.getByRole('dialog', { name: 'File changed on the server' });
+    await expect(dlg).toContainText('note.txt');
+    await dlg.getByRole('button', { name: 'Cancel' }).click();
+    await expect(page.getByRole('status').filter({ hasText: 'Not uploaded' })).toBeVisible();
+    expect(docker('exec', 'scpgui-test-debian', 'cat', '/tmp/ui-edit/note.txt')).toBe('from-server');
+
+    // saving again asks again; overwriting goes through
+    writeFileSync(local, 'third\n');
+    await page.getByRole('dialog', { name: 'File changed on the server' }).getByRole('button', { name: 'Overwrite' }).click();
+    await waitJobs(page, 3);
+    expect(docker('exec', 'scpgui-test-debian', 'cat', '/tmp/ui-edit/note.txt')).toBe('third');
+
+    // closing the editor tab removes the local copy
+    writeFileSync(local + '.close', '');
+    await expect.poll(() => existsSync(dirname(local))).toBe(false);
+
+    docker('exec', 'scpgui-test-debian', 'rm', '-rf', '/tmp/ui-edit');
   });
 
   test('a running transfer can be cancelled and leaves no partial file', async ({ page }) => {

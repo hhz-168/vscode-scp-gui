@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { extname, join, normalize } from 'node:path';
 import { tmpdir } from 'node:os';
 import { WebSocketServer } from 'ws';
@@ -44,7 +44,39 @@ const env = (): HostEnv => ({
   platform: process.platform,
   binary,
   pickFile: async () => process.env.SCPGUI_PICKFILE,
+  openEditor: process.env.SCPGUI_FAKE_EDITOR ? fakeEditor(process.env.SCPGUI_FAKE_EDITOR) : undefined,
+  warn: (m) => console.warn(m),
 });
+
+/**
+ * Stand-in for VS Code's editor in tests: logs every opened path to `logFile`, reports a save
+ * whenever the file's mtime changes and closes when `<path>.close` appears. Polling, not fs.watch,
+ * so that no file handle stays open (the tests delete their temp folders).
+ */
+function fakeEditor(logFile: string): NonNullable<HostEnv['openEditor']> {
+  return async (path, onEvent) => {
+    appendFileSync(logFile, path + '\n');
+    let last = statSync(path).mtimeMs;
+    const timer = setInterval(() => {
+      try {
+        if (existsSync(path + '.close')) {
+          rmSync(path + '.close');
+          clearInterval(timer);
+          onEvent('closed');
+          return;
+        }
+        const m = statSync(path).mtimeMs;
+        if (m !== last) {
+          last = m;
+          onEvent('saved');
+        }
+      } catch {
+        /* file vanished: nothing to report */
+      }
+    }, 200);
+    return () => clearInterval(timer);
+  };
+}
 
 const types: Record<string, string> = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml' };
 const server = createServer((req, res) => {

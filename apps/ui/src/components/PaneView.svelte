@@ -70,10 +70,10 @@
     }
   }
 
-  /** Folders open; files are sent to the other pane (FileZilla style). */
+  /** Folders open; files open in the editor (remote files are synced back on save). */
   function openEntry(entry: Entry) {
     if (isDir(entry)) void pane.open(pane.pathOf(entry.name));
-    else sendSelected();
+    else void app.editFile(pane, entry);
   }
 
   function sendSelected() {
@@ -158,8 +158,8 @@
         const sel = pane.selectedEntries;
         if (e.altKey) {
           if (sel.length === 1) void app.properties(pane, sel[0]);
-        } else if (sel.length === 1 && isDir(sel[0])) openEntry(sel[0]);
-        else if (sel.length) sendSelected();
+        } else if (sel.length === 1) openEntry(sel[0]);
+        else for (const x of sel) if (!isDir(x)) void app.editFile(pane, x);
         break;
       }
       case 'Backspace':
@@ -222,13 +222,21 @@
     app.active = pane.index;
     if (!pane.selected.has(entry.name)) pane.select([entry.name], entry.name);
     const n = pane.selected.size;
-    const openable = n === 1 && isDir(entry);
     menu.show(e.clientX, e.clientY, [
-      ...(openable ? ([{ label: t('op.open'), icon: 'open', shortcut: 'Enter', action: () => openEntry(entry) }] as MenuItem[]) : []),
+      ...(n === 1
+        ? ([
+            {
+              label: isDir(entry) ? t('op.open') : t('menu.edit'),
+              icon: 'open',
+              shortcut: 'Enter',
+              action: () => openEntry(entry),
+            },
+          ] as MenuItem[])
+        : []),
       {
         label: n > 1 ? t('menu.copyNTo', { n, target: other.conn.name }) : t('menu.copyTo', { target: other.conn.name }),
         icon: pane.index === 0 ? 'right' : 'left',
-        shortcut: openable ? 'Ctrl+→' : 'Enter',
+        shortcut: pane.index === 0 ? 'Ctrl+→' : 'Ctrl+←',
         action: sendSelected,
       },
       { separator: true, label: '' },

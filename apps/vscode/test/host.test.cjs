@@ -177,6 +177,55 @@ test('ui state round trip', async () => {
   }
 });
 
+test('editor sessions: open, saved, closed, and a warning when the UI goes away', async () => {
+  const m = memory();
+  let cb;
+  let disposed = 0;
+  const opened = [];
+  const warnings = [];
+  const extra = {
+    openEditor: async (path, onEvent) => {
+      opened.push(path);
+      cb = onEvent;
+      return () => void disposed++;
+    },
+    warn: (msg) => warnings.push(msg),
+  };
+  const s = session(m, extra);
+  try {
+    const { session: id } = await s.call('host.editor.open', { path: '/tmp/x/a.txt' });
+    assert.deepEqual(opened, ['/tmp/x/a.txt']);
+    cb('saved');
+    assert.deepEqual(await s.event('host.editor.saved'), { session: id, path: '/tmp/x/a.txt' });
+    cb('closed');
+    assert.deepEqual(await s.event('host.editor.closed'), { session: id, path: '/tmp/x/a.txt' });
+    assert.equal(disposed, 1);
+    // closed sessions are gone; disposing the UI with an open editor warns
+    const again = await s.call('host.editor.open', { path: '/tmp/x/b.txt' });
+    assert.ok(again.session !== id);
+    assert.equal(warnings.length, 0);
+  } finally {
+    s.host.dispose();
+  }
+  assert.equal(disposed, 2);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /SCP GUI/); // zh-tw in this harness
+});
+
+test('editing without an editor is refused, temp dirs are fresh', async () => {
+  const s = session(memory());
+  try {
+    await assert.rejects(s.call('host.editor.open', { path: '/x' }), (e) => e.code === 'unsupported');
+    const a = await s.call('host.tempDir');
+    const b = await s.call('host.tempDir');
+    assert.ok(existsSync(a) && existsSync(b) && a !== b);
+    require('node:fs').rmSync(a, { recursive: true, force: true });
+    require('node:fs').rmSync(b, { recursive: true, force: true });
+  } finally {
+    s.host.dispose();
+  }
+});
+
 test('pickFile and send-to-ui queue', async () => {
   const s = session(memory());
   try {

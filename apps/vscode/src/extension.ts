@@ -59,6 +59,17 @@ export function activate(ctx: vscode.ExtensionContext) {
     language: vscode.env.language,
     platform: process.platform,
     binary: findBinary(ctx),
+    warn: (message) => void vscode.window.showWarningMessage(message),
+    openEditor: async (path, onEvent) => {
+      const key = vscode.Uri.file(path).toString();
+      const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(path));
+      await vscode.window.showTextDocument(doc, { preview: false });
+      const subs = [
+        vscode.workspace.onDidSaveTextDocument((d) => d.uri.toString() === key && onEvent('saved')),
+        vscode.workspace.onDidCloseTextDocument((d) => d.uri.toString() === key && onEvent('closed')),
+      ];
+      return () => subs.forEach((s) => s.dispose());
+    },
     pickFile: async (title) => {
       const ssh = vscode.Uri.file(join(homedir(), '.ssh'));
       const r = await vscode.window.showOpenDialog({

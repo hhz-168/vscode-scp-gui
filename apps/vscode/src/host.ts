@@ -1,4 +1,7 @@
-import { homedir } from 'node:os';
+import { randomUUID } from 'node:crypto';
+import { mkdtempSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Sidecar, type Message } from './sidecar';
 
 export interface KeyValueStore {
@@ -18,6 +21,13 @@ export interface HostEnv {
   language: string;
   platform: string;
   pickFile(title: string): Promise<string | undefined>;
+  /**
+   * Open a local file in a code editor. `onEvent` is called with `saved` after each save and
+   * `closed` once the editor tab is gone. Returns a disposer. Absent where no editor exists.
+   */
+  openEditor?(path: string, onEvent: (event: 'saved' | 'closed') => void): Promise<() => void>;
+  /** Show a warning to the user (used when the UI goes away while files are still being edited). */
+  warn?(message: string): void;
   /** Absolute path of the scpgui-core executable. */
   binary: string;
   /** Extra environment for the engine (tests). */
@@ -54,6 +64,8 @@ export class Host {
   private disposed = false;
   private ready = false;
   private queued: string[][] = [];
+  /** open editor sessions: session id -> disposer of its save watcher */
+  private editors = new Map<string, () => void>();
 
   constructor(
     private env: HostEnv,
@@ -98,6 +110,17 @@ export class Host {
   dispose() {
     this.disposed = true;
     this.sidecar.dispose();
+    if (this.editors.size) {
+      // Saves can no longer be uploaded once the UI is gone; say so instead of failing silently.
+      const zh = this.env.language.toLowerCase().startsWith('zh');
+      this.env.warn?.(
+        zh
+          ? 'SCP GUI 已关闭：仍在编辑的远端文件不会再自动传回服务器。请重新打开 SCP GUI 并再次保存。'
+          : 'SCP GUI was closed: remote files still open in the editor will no longer be uploaded on save. Reopen SCP GUI and save again.',
+      );
+      for (const d of this.editors.values()) d();
+      this.editors.clear();
+    }
   }
 
   /* ------------------------------------------------------------------ host.* */
@@ -155,6 +178,27 @@ export class Host {
 
       case 'host.pickFile':
         return (await this.env.pickFile(String(p.title ?? ''))) ?? null;
+
+      case 'host.tempDir':
+        // a fresh, empty directory for one edited file
+        return mkdtempSync(join(tmpdir(), 'scpgui-edit-'));
+
+      case 'host.editor.open': {
+        if (!this.env.openEditor) throw new HostError('unsupported', 'Editing files needs VS Code.');
+        const path = String(p.path ?? '');
+        if (!path) throw new HostError('invalid_argument', 'Path is required');
+        const session = randomUUID();
+        const dispose = await this.env.openEditor(path, (event) => {
+          if (this.disposed) return;
+          if (event === 'closed') {
+            this.editors.get(session)?.();
+            this.editors.delete(session);
+          }
+          this.emit(`host.editor.${event}`, { session, path });
+        });
+        this.editors.set(session, dispose);
+        return { session };
+      }
 
       default:
         throw new HostError('unsupported', `Unknown method: ${method}`);

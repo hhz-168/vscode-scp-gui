@@ -8,6 +8,10 @@ const state = mkdtempSync(join(tmpdir(), 'scpgui-e2e-'));
 process.on('exit', () => rmSync(state, { recursive: true, force: true }));
 const exe = process.platform === 'win32' ? 'scpgui-core.exe' : 'scpgui-core';
 const port = Number(process.env.SCPGUI_PORT ?? 5199);
+// Stands in for VS Code's editor: the dev bridge logs every opened file here (see devbridge.ts).
+// Derived from the port, not from the state dir, because Playwright evaluates this file again in
+// every worker and the server must write where the tests read.
+process.env.SCPGUI_FAKE_EDITOR = join(tmpdir(), `scpgui-e2e-editor-${port}.log`);
 
 export default defineConfig({
   testDir: './e2e',
@@ -34,6 +38,7 @@ export default defineConfig({
       SCPGUI_UI_DIR: resolve('dist'),
       SCPGUI_STATE: join(state, 'state.json'),
       SCPGUI_KNOWN_HOSTS: join(state, 'known_hosts'),
+      SCPGUI_FAKE_EDITOR: process.env.SCPGUI_FAKE_EDITOR,
     },
   },
 });

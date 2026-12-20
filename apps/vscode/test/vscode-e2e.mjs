@@ -105,6 +105,12 @@ try {
     expect(readFileSync(join(dest, 'folder', 'inner.txt'), 'utf8')).toBe('inner');
   });
 
+  await step('double-clicking a local file opens it in a VS Code editor tab', async () => {
+    await webview().locator('section.pane').first().locator('.row[data-name="hello.txt"]').dblclick();
+    await expect(page.getByRole('tab', { name: /hello\.txt/ }).first()).toBeVisible();
+    await expect(page.locator('.monaco-editor').first()).toContainText('hello from vscode');
+  });
+
   await step('theme colours come from VS Code', async () => {
     const color = await webview().locator('body').evaluate((b) => getComputedStyle(b).backgroundColor);
     // default dark+ editor/sidebar colours, not our fallback palette lookups failing to transparent
