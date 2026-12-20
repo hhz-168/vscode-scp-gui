@@ -115,8 +115,8 @@ export class Host {
       const zh = this.env.language.toLowerCase().startsWith('zh');
       this.env.warn?.(
         zh
-          ? 'SCP GUI 已关闭：仍在编辑的远端文件不会再自动传回服务器。请重新打开 SCP GUI 并再次保存。'
-          : 'SCP GUI was closed: remote files still open in the editor will no longer be uploaded on save. Reopen SCP GUI and save again.',
+          ? 'SCP GUI 已关闭：仍在编辑器中打开的远端文件，保存时不会再传回服务器。请重新从 SCP GUI 双击该文件以继续编辑。'
+          : 'SCP GUI was closed: remote files still open in the editor will no longer be uploaded on save. Double-click the file in SCP GUI again to keep editing it.',
       );
       for (const d of this.editors.values()) d();
       this.editors.clear();
