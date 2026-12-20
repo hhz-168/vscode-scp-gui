@@ -165,6 +165,18 @@ test('legacy savedConnections are migrated and the plaintext copy is removed', a
   }
 });
 
+test('ui state round trip', async () => {
+  const m = memory();
+  const s = session(m);
+  try {
+    assert.equal(await s.call('host.state.get'), null);
+    await s.call('host.state.set', { state: { panes: [{ localPath: 'C:\\x' }], mru: { a: 1 } } });
+    assert.deepEqual(await s.call('host.state.get'), { panes: [{ localPath: 'C:\\x' }], mru: { a: 1 } });
+  } finally {
+    s.host.dispose();
+  }
+});
+
 test('pickFile and send-to-ui queue', async () => {
   const s = session(memory());
   try {

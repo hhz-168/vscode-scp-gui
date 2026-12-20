@@ -1,10 +1,10 @@
 <script lang="ts">
   import { app, type Pane } from '../lib/state.svelte';
   import { t } from '../lib/i18n.svelte';
-  import { menu, toasts, dialogs } from '../lib/dialogs.svelte';
-  import { breadcrumbs, formatMode, formatSize, formatTime, isDir } from '../lib/util';
-  import type { Entry } from '../lib/types';
-  import Icon from './Icon.svelte';
+  import { menu, toasts, dialogs, type MenuItem } from '../lib/dialogs.svelte';
+  import { breadcrumbs, fileUriToPath, formatMode, formatSize, formatTime, isDir } from '../lib/util';
+  import type { Entry, Profile } from '../lib/types';
+  import Icon, { type IconName } from './Icon.svelte';
   import VirtualList from './VirtualList.svelte';
   import ConnectionsDialog from './ConnectionsDialog.svelte';
 
@@ -16,19 +16,32 @@
   let pathText = $state('');
   let dropTarget = $state<string | null>(null); // entry name, or '.' for the whole pane
   let pathInput = $state<HTMLInputElement>();
-  let connMenuOpen = $state(false);
+  let crumbsEl = $state<HTMLDivElement>();
+  let filterEl = $state<HTMLInputElement>();
+  let hintHidden = $state(false);
 
   const isActive = $derived(app.active === pane.index);
   const crumbs = $derived(breadcrumbs(pane.path, pane.conn.sep));
   const other = $derived(app.panes[1 - pane.index]);
   const totalSelectedSize = $derived(pane.selectedEntries.reduce((s, e) => s + (isDir(e) ? 0 : e.size), 0));
-  const connIcon = $derived(pane.conn.kind === 'docker' ? 'box' : pane.conn.kind === 'sftp' || pane.conn.kind === 'scp' ? 'server' : 'computer');
+  const connIcon = $derived(kindIcon(pane.conn.kind));
+
+  const showHint = $derived(
+    !hintHidden && !pane.resume && pane.index === 1 && pane.conn === app.local && !app.conns.some((c) => c !== app.local),
+  );
+  const quickProfiles = $derived(app.recentProfiles.slice(0, 3));
 
   $effect(() => {
     if (editing && pathInput) {
       pathInput.focus();
       pathInput.select();
     }
+  });
+
+  // keep the deepest folder visible in long paths
+  $effect(() => {
+    void crumbs;
+    if (crumbsEl) crumbsEl.scrollLeft = crumbsEl.scrollWidth;
   });
 
   function startEdit() {
@@ -57,8 +70,49 @@
     }
   }
 
+  /** Folders open; files are sent to the other pane (FileZilla style). */
   function openEntry(entry: Entry) {
     if (isDir(entry)) void pane.open(pane.pathOf(entry.name));
+    else sendSelected();
+  }
+
+  function sendSelected() {
+    const names = [...pane.selected];
+    if (!names.length) return;
+    if (other.conn === pane.conn && other.path === pane.path) {
+      toasts.show(t('transfer.samePlace'), 'info');
+      return;
+    }
+    void app.transfer(pane, other, names);
+  }
+
+  function focusPane(index: number) {
+    app.active = index;
+    document.querySelector<HTMLElement>(`[data-pane="${index}"] .listwrap`)?.focus();
+  }
+
+  /* type-ahead: typing letters jumps to the first matching name */
+  let typed = '';
+  let typedAt = 0;
+  function typeAhead(ch: string) {
+    const now = Date.now();
+    typed = now - typedAt > 800 ? ch : typed + ch;
+    typedAt = now;
+    const v = pane.view;
+    const q = typed.toLowerCase();
+    const cur = pane.anchor ? v.findIndex((x) => x.name === pane.anchor) : -1;
+    // repeating one letter cycles through names starting with it
+    const cycling = typed.length > 1 && [...q].every((c) => c === q[0]);
+    const needle = cycling ? q[0] : q;
+    const start = cycling || typed.length === 1 ? cur + 1 : Math.max(cur, 0);
+    for (let k = 0; k < v.length; k++) {
+      const i = (start + k) % v.length;
+      if (v[i].name.toLowerCase().startsWith(needle)) {
+        pane.select([v[i].name], v[i].name);
+        list?.scrollToIndex(i);
+        return;
+      }
+    }
   }
 
   function moveSelection(delta: number, extend: boolean) {
@@ -101,12 +155,31 @@
         list?.scrollToIndex(pane.view.length - 1);
         break;
       case 'Enter': {
-        const e1 = pane.selectedEntries;
-        if (e1.length === 1) openEntry(e1[0]);
+        const sel = pane.selectedEntries;
+        if (e.altKey) {
+          if (sel.length === 1) void app.properties(pane, sel[0]);
+        } else if (sel.length === 1 && isDir(sel[0])) openEntry(sel[0]);
+        else if (sel.length) sendSelected();
         break;
       }
       case 'Backspace':
         void pane.up();
+        break;
+      case 'Tab':
+        if (mod || e.altKey) return;
+        focusPane(1 - pane.index);
+        break;
+      case 'Escape':
+        if (pane.selected.size) pane.select([]);
+        else if (pane.filter) pane.filter = '';
+        else return;
+        break;
+      case 'F7':
+        void app.newFolder(pane);
+        break;
+      case 'f':
+        if (!mod) return typeAheadKey(e);
+        filterEl?.focus();
         break;
       case 'Delete':
         void app.remove(pane);
@@ -118,21 +191,29 @@
         void pane.refresh();
         break;
       case 'a':
-        if (!mod) return;
+        if (!mod) return typeAheadKey(e);
         pane.select(pane.view.map((x) => x.name));
         break;
       case 'l':
-        if (!mod) return;
+        if (!mod) return typeAheadKey(e);
         startEdit();
         break;
       case 'ArrowRight':
-        if (mod) void app.transfer(pane, other, [...pane.selected]);
+      case 'ArrowLeft':
+        if (mod) sendSelected();
+        else if (e.altKey && e.key === 'ArrowLeft') void pane.back();
         else return;
         break;
       default:
-        return;
+        return typeAheadKey(e);
     }
     e.preventDefault();
+  }
+
+  function typeAheadKey(e: KeyboardEvent) {
+    if (e.key.length !== 1 || e.ctrlKey || e.metaKey || e.altKey || e.key === ' ') return;
+    e.preventDefault();
+    typeAhead(e.key);
   }
 
   /* ----------------------------------------------------------- menus */
@@ -141,29 +222,37 @@
     app.active = pane.index;
     if (!pane.selected.has(entry.name)) pane.select([entry.name], entry.name);
     const n = pane.selected.size;
+    const openable = n === 1 && isDir(entry);
     menu.show(e.clientX, e.clientY, [
+      ...(openable ? ([{ label: t('op.open'), icon: 'open', shortcut: 'Enter', action: () => openEntry(entry) }] as MenuItem[]) : []),
       {
-        label: t('menu.copyTo', { target: other.conn.name }),
-        action: () => app.transfer(pane, other, [...pane.selected]),
+        label: n > 1 ? t('menu.copyNTo', { n, target: other.conn.name }) : t('menu.copyTo', { target: other.conn.name }),
+        icon: pane.index === 0 ? 'right' : 'left',
+        shortcut: openable ? 'Ctrl+→' : 'Enter',
+        action: sendSelected,
       },
       { separator: true, label: '' },
-      { label: t('op.rename'), disabled: n !== 1, action: () => app.rename(pane) },
-      { label: t('op.chmod'), disabled: !app.canChmod(pane), action: () => app.chmod(pane) },
-      { label: t('op.delete'), danger: true, action: () => app.remove(pane) },
+      { label: t('op.rename'), icon: 'edit', shortcut: 'F2', disabled: n !== 1, action: () => app.rename(pane) },
+      { label: t('op.chmod'), icon: 'lock', disabled: !app.canChmod(pane), action: () => app.chmod(pane) },
+      { label: t('op.delete'), icon: 'trash', shortcut: 'Del', danger: true, action: () => app.remove(pane) },
       { separator: true, label: '' },
-      { label: t('menu.copyPath'), action: () => copyPath(pane.pathOf(entry.name)) },
-      { label: t('op.properties'), disabled: n !== 1, action: () => app.properties(pane, entry) },
-      { label: t('op.newFolder'), action: () => app.newFolder(pane) },
-      { label: t('op.refresh'), action: () => pane.refresh() },
+      { label: t('menu.copyPath'), icon: 'copy', action: () => copyPath(n > 1 ? pane.selectedEntries.map((x) => pane.pathOf(x.name)).join('\n') : pane.pathOf(entry.name)) },
+      { label: t('op.properties'), icon: 'info', shortcut: 'Alt+Enter', disabled: n !== 1, action: () => app.properties(pane, entry) },
+      { separator: true, label: '' },
+      { label: t('op.newFolder'), icon: 'newfolder', shortcut: 'F7', action: () => app.newFolder(pane) },
+      { label: t('op.refresh'), icon: 'refresh', shortcut: 'F5', action: () => pane.refresh() },
     ]);
   }
   function blankMenu(e: MouseEvent) {
     e.preventDefault();
     app.active = pane.index;
+    pane.select([]);
     menu.show(e.clientX, e.clientY, [
-      { label: t('op.newFolder'), action: () => app.newFolder(pane) },
-      { label: t('op.refresh'), action: () => pane.refresh() },
-      { label: t('menu.copyPath'), action: () => copyPath(pane.path) },
+      { label: t('op.newFolder'), icon: 'newfolder', shortcut: 'F7', action: () => app.newFolder(pane) },
+      { label: t('op.refresh'), icon: 'refresh', shortcut: 'F5', action: () => pane.refresh() },
+      { label: t('menu.copyPath'), icon: 'copy', action: () => copyPath(pane.path) },
+      { separator: true, label: '' },
+      { label: t('op.hidden'), checked: pane.showHidden, action: () => pane.toggleHidden() },
     ]);
   }
   async function copyPath(p: string) {
@@ -182,8 +271,25 @@
     e.dataTransfer?.setData(MIME, JSON.stringify({ pane: pane.index, names: [...pane.selected] }));
     if (e.dataTransfer) e.dataTransfer.effectAllowed = 'copy';
   }
+  const URI_TYPES = ['application/vnd.code.uri-list', 'text/uri-list'];
   function accepts(e: DragEvent) {
-    return !!e.dataTransfer?.types.includes(MIME);
+    const types = e.dataTransfer?.types ?? [];
+    return types.includes(MIME) || types.includes('Files') || URI_TYPES.some((x) => types.includes(x));
+  }
+  /** Local paths from a drag out of the VS Code explorer (or anything offering file:// URIs). */
+  function droppedLocalPaths(dt: DataTransfer): string[] {
+    const windows = app.platform === 'win32';
+    for (const type of URI_TYPES) {
+      const raw = dt.getData(type);
+      if (!raw) continue;
+      const paths = raw
+        .split(/\r?\n/)
+        .filter((l) => l && !l.startsWith('#'))
+        .map((l) => fileUriToPath(l, windows))
+        .filter((p): p is string => !!p);
+      if (paths.length) return paths;
+    }
+    return [];
   }
   function onDragOver(e: DragEvent, target: string) {
     if (!accepts(e)) return;
@@ -197,9 +303,18 @@
     e.preventDefault();
     e.stopPropagation();
     dropTarget = null;
+    app.active = pane.index;
+    const dt = e.dataTransfer!;
+    const dest = folder ? pane.pathOf(folder.name) : pane.path;
+    if (!dt.types.includes(MIME)) {
+      const paths = droppedLocalPaths(dt);
+      if (paths.length) await app.uploadLocal(paths, pane, dest);
+      else toasts.show(t('drop.shiftHint'), 'info', 6000);
+      return;
+    }
     let payload: { pane: number; names: string[] };
     try {
-      payload = JSON.parse(e.dataTransfer!.getData(MIME));
+      payload = JSON.parse(dt.getData(MIME));
     } catch {
       return;
     }
@@ -207,23 +322,57 @@
     if (!from) return;
     if (from === pane && !folder) return; // dropping into the same folder is a no-op
     const names = from === pane && folder ? payload.names.filter((n) => n !== folder.name) : payload.names;
-    await app.transfer(from, pane, names, folder ? pane.pathOf(folder.name) : pane.path);
+    await app.transfer(from, pane, names, dest);
   }
 
   /* ----------------------------------------------------------- connection picker */
   function openConnMenu(e: MouseEvent) {
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const live = new Set(app.conns.map((c) => c.profileId).filter(Boolean));
+    const saved = app.recentProfiles.filter((p) => !live.has(p.id));
     menu.show(r.left, r.bottom + 2, [
+      { header: true, label: t('conn.open') },
       ...app.conns.map((c) => ({
-        label: `${c === pane.conn ? '\u2713 ' : '    '}${c.name}${c.lost ? ' (' + t('conn.lost') + ')' : ''}`,
+        label: c.name,
+        detail: c.lost ? t('conn.lost') : undefined,
+        checked: c === pane.conn,
+        icon: kindIcon(c.kind),
         action: () => void pane.setConn(c),
       })),
+      ...(saved.length
+        ? [
+            { header: true, label: t('conn.saved') },
+            ...saved.map(
+              (p): MenuItem => ({
+                label: p.name,
+                detail: profileDetail(p),
+                icon: p.kind === 'docker' ? 'box' : 'server',
+                action: () => void app.connectProfile(p, pane),
+              }),
+            ),
+          ]
+        : []),
       { separator: true, label: '' },
-      { label: t('conn.manage'), action: () => void dialogs.open(ConnectionsDialog, { pane }) },
+      { label: t('conn.newSsh'), icon: 'plus', action: () => openConnections('ssh') },
+      { label: t('conn.newDocker'), icon: 'plus', action: () => openConnections('docker') },
+      { label: t('conn.manage'), icon: 'gear', action: () => openConnections() },
       ...(pane.conn !== app.local
-        ? [{ label: t('conn.disconnect', { name: pane.conn.name }), danger: true, action: () => void app.disconnect(pane.conn) }]
+        ? ([
+            { separator: true, label: '' },
+            { label: t('conn.disconnect', { name: pane.conn.name }), icon: 'plug', danger: true, action: () => void app.disconnect(pane.conn) },
+          ] as MenuItem[])
         : []),
     ]);
+  }
+
+  function openConnections(start?: 'ssh' | 'docker' | 'import') {
+    void dialogs.open(ConnectionsDialog, { pane, start });
+  }
+  function kindIcon(kind: string): IconName {
+    return kind === 'docker' ? 'box' : kind === 'sftp' || kind === 'scp' ? 'server' : 'computer';
+  }
+  function profileDetail(p: Profile) {
+    return p.kind === 'docker' ? p.container : `${p.username}@${p.host}${p.port !== 22 ? ':' + p.port : ''}`;
   }
 
   function sortMark(key: string) {
@@ -237,6 +386,7 @@
   class:active={isActive}
   class:drop={dropTarget === '.'}
   aria-label={t('pane.label', { n: pane.index + 1 })}
+  data-pane={pane.index}
   onmousedown={() => (app.active = pane.index)}
   ondragover={(e) => onDragOver(e, '.')}
   ondragleave={(e) => {
@@ -255,10 +405,10 @@
     <button class="icon" title={t('op.back')} disabled={!pane.history.length} onclick={() => pane.back()}><Icon name="back" /></button>
     <button class="icon" title={t('op.up')} disabled={pane.parent === null} onclick={() => pane.up()}><Icon name="up" /></button>
     <button class="icon" title="{t('op.refresh')} (F5)" onclick={() => pane.refresh()}><Icon name="refresh" /></button>
-    <button class="icon" title={t('op.newFolder')} onclick={() => app.newFolder(pane)}><Icon name="newfolder" /></button>
-    <button class="icon opt" title={t('op.rename')} disabled={pane.selected.size !== 1} onclick={() => app.rename(pane)}><Icon name="edit" /></button>
+    <button class="icon" title="{t('op.newFolder')} (F7)" onclick={() => app.newFolder(pane)}><Icon name="newfolder" /></button>
+    <button class="icon opt" title="{t('op.rename')} (F2)" disabled={pane.selected.size !== 1} onclick={() => app.rename(pane)}><Icon name="edit" /></button>
     <button class="icon" title="{t('op.delete')} (Del)" disabled={!pane.selected.size} onclick={() => app.remove(pane)}><Icon name="trash" /></button>
-    <button class="icon opt" class:on={pane.showHidden} title={t('op.hidden')} onclick={() => (pane.showHidden = !pane.showHidden)}>
+    <button class="icon opt" class:on={pane.showHidden} title={t('op.hidden')} onclick={() => pane.toggleHidden()}>
       <Icon name={pane.showHidden ? 'eye' : 'eyeoff'} />
     </button>
   </div>
@@ -277,15 +427,59 @@
         aria-label={t('pane.path')}
       />
     {:else}
-      <div class="crumbs" role="presentation" ondblclick={startEdit} title={pane.path}>
+      <button class="icon home" title={t('op.home')} onclick={() => pane.open(pane.conn.info.home)}><Icon name="home" size={14} /></button>
+      <div class="crumbs" role="presentation" bind:this={crumbsEl} ondblclick={startEdit} title={pane.path}>
         {#each crumbs as c, i (c.path + i)}
           <button class="crumb" onclick={() => pane.open(c.path)}>{c.label}</button>{#if i < crumbs.length - 1}<span class="sepx">&rsaquo;</span>{/if}
         {/each}
-        <span class="fill" role="presentation" onclick={startEdit}></span>
+        <span class="fill" role="presentation" title={t('pane.editPathHint')} onclick={startEdit}></span>
       </div>
     {/if}
-    <input class="filter" type="text" placeholder={t('pane.filter')} bind:value={pane.filter} aria-label={t('pane.filter')} />
+    <input
+      class="filter"
+      type="search"
+      bind:this={filterEl}
+      placeholder={t('pane.filter')}
+      bind:value={pane.filter}
+      aria-label={t('pane.filter')}
+      onkeydown={(e) => {
+        if (e.key === 'Escape') (pane.filter = ''), focusPane(pane.index);
+        else if (e.key === 'Enter' || e.key === 'ArrowDown') {
+          e.preventDefault();
+          focusPane(pane.index);
+          if (!pane.selected.size && pane.view.length) pane.select([pane.view[0].name], pane.view[0].name);
+        }
+      }}
+    />
   </div>
+
+  {#if pane.resume && pane.conn === app.local}
+    <div class="banner info" data-testid="resume-{pane.index}">
+      <Icon name="server" size={14} />
+      <span class="grow ellipsis" title="{pane.resume.name}: {pane.resume.path}">
+        {t('conn.lastTime')} <strong>{pane.resume.name}</strong> <span class="mono muted">{pane.resume.path}</span>
+      </span>
+      <button class="primary" onclick={() => app.resumePane(pane)}>{t('conn.reconnect')}</button>
+      <button class="icon" title={t('common.dismiss')} aria-label={t('common.dismiss')} onclick={() => app.dismissResume(pane)}><Icon name="x" size={12} /></button>
+    </div>
+  {:else if showHint}
+    <div class="banner info hint" data-testid="connect-hint">
+      <Icon name="plug" size={14} />
+      <span class="grow">{t('conn.hint')}</span>
+      <button class="icon" title={t('common.dismiss')} aria-label={t('common.dismiss')} onclick={() => (hintHidden = true)}><Icon name="x" size={12} /></button>
+      <div class="actions">
+        {#each quickProfiles as p (p.id)}
+          <button class="primary" title={profileDetail(p)} onclick={() => app.connectProfile(p, pane)}>
+            <Icon name={p.kind === 'docker' ? 'box' : 'server'} size={13} />
+            <span class="ellipsis">{p.name}</span>
+          </button>
+        {/each}
+        <button class={quickProfiles.length ? '' : 'primary'} onclick={() => openConnections('ssh')}><Icon name="plus" size={12} />{t('conn.newSshShort')}</button>
+        <button onclick={() => openConnections('docker')}><Icon name="plus" size={12} />{t('conn.newDockerShort')}</button>
+        {#if !quickProfiles.length}<button onclick={() => openConnections('import')}>{t('profile.import')}</button>{/if}
+      </div>
+    </div>
+  {/if}
 
   {#if pane.conn.lost}
     <div class="banner err">
@@ -356,17 +550,26 @@
         </div>
       {/snippet}
     </VirtualList>
+    {#if pane.loading}<div class="loadbar" role="progressbar" aria-label={t('common.loading')}></div>{/if}
     {#if pane.loading && !pane.entries.length}
       <div class="empty">{t('common.loading')}</div>
     {:else if !pane.view.length && !pane.error}
-      <div class="empty">{pane.entries.length ? t('pane.noMatch') : t('pane.empty')}</div>
+      <div class="empty">
+        {#if pane.entries.length}
+          {t('pane.noMatch')}
+          <button class="link" onclick={() => (pane.filter = '')}>{t('pane.clearFilter')}</button>
+        {:else}
+          {t('pane.empty')}<br /><span class="small">{t('pane.dropHere')}</span>
+        {/if}
+      </div>
     {/if}
   </div>
 
   <div class="status">
     <span>{t('pane.items', { n: pane.view.length })}</span>
     {#if pane.selected.size}<span>{t('pane.selected', { n: pane.selected.size, size: formatSize(totalSelectedSize) })}</span>{/if}
-    {#if pane.loading}<span class="muted">{t('common.loading')}</span>{/if}
+    <span class="grow"></span>
+    {#if isActive}<span class="tip">{t('pane.tip')}</span>{/if}
   </div>
 </section>
 
@@ -428,7 +631,9 @@
     min-width: 0;
     display: flex;
     align-items: center;
-    overflow: hidden;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
     white-space: nowrap;
     background: var(--input-bg);
     border-radius: 2px;
@@ -470,6 +675,75 @@
   .banner.err {
     background: color-mix(in srgb, var(--danger) 14%, transparent);
     color: var(--fg);
+  }
+  .banner.info {
+    background: color-mix(in srgb, var(--focus) 12%, transparent);
+    min-width: 0;
+  }
+  .banner.hint {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+  .banner.hint .actions {
+    flex-basis: 100%;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding-left: 22px;
+  }
+  .banner button:not(.icon) {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    max-width: 160px;
+  }
+  .home {
+    flex: none;
+  }
+  .loadbar {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 2px;
+    overflow: hidden;
+    z-index: 2;
+    pointer-events: none;
+  }
+  .loadbar::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 30%;
+    background: var(--focus);
+    animation: slide 1s ease-in-out infinite;
+  }
+  @keyframes slide {
+    from {
+      left: -30%;
+    }
+    to {
+      left: 100%;
+    }
+  }
+  .empty .link {
+    pointer-events: auto;
+    background: none;
+    color: var(--link);
+    padding: 0 4px;
+    text-decoration: underline;
+  }
+  .empty .small {
+    font-size: 0.9em;
+    opacity: 0.8;
+  }
+  .tip {
+    opacity: 0.7;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
   }
   .head,
   .row {
@@ -574,6 +848,11 @@
   }
   @container (max-width: 330px) {
     .bar .opt {
+      display: none;
+    }
+  }
+  @container (max-width: 560px) {
+    .tip {
       display: none;
     }
   }

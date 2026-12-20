@@ -32,6 +32,7 @@ type Profile = {
 };
 
 const PROFILES = 'scpgui.profiles';
+const UI_STATE = 'scpgui.uiState';
 const secretKey = (id: string) => `scpgui.secret.${id}`;
 
 class HostError extends Error {
@@ -144,6 +145,13 @@ export class Host {
 
       case 'host.profiles.resolve':
         return this.resolve(String(p.id));
+
+      case 'host.state.get':
+        return this.env.store.get<unknown>(UI_STATE, null);
+
+      case 'host.state.set':
+        await this.env.store.set(UI_STATE, p.state ?? null);
+        return null;
 
       case 'host.pickFile':
         return (await this.env.pickFile(String(p.title ?? ''))) ?? null;

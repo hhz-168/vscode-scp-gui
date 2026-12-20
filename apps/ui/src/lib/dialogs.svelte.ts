@@ -1,4 +1,5 @@
 import type { Component } from 'svelte';
+import type { IconName } from '../components/Icon.svelte';
 
 interface Entry {
   id: number;
@@ -55,6 +56,13 @@ export interface MenuItem {
   disabled?: boolean;
   danger?: boolean;
   separator?: boolean;
+  /** non-clickable group caption */
+  header?: boolean;
+  icon?: IconName;
+  shortcut?: string;
+  checked?: boolean;
+  /** muted secondary text after the label */
+  detail?: string;
 }
 
 class ContextMenu {

@@ -13,8 +13,8 @@
   }
 
   const [a, b] = app.panes;
-  const aToB = $derived(`${verb(a, b)} \u2192 ${b.conn.name}`);
-  const bToA = $derived(`${verb(b, a)} \u2192 ${a.conn.name}`);
+  const aToB = $derived(`${verb(a, b)} \u2192 ${b.conn.name}${a.selected.size ? ` (${a.selected.size})` : ''}`);
+  const bToA = $derived(`${verb(b, a)} \u2192 ${a.conn.name}${b.selected.size ? ` (${b.selected.size})` : ''}`);
 </script>
 
 <main>
@@ -35,9 +35,11 @@
       <div class="mid" role="toolbar" aria-label={t('transfer.title')}>
         <button class="primary" title={aToB} aria-label={aToB} disabled={!a.selected.size} onclick={() => app.transfer(a, b, [...a.selected])} data-testid="to-right">
           <span class="arrow r"><Icon name="right" /></span>
+          {#if a.selected.size}<span class="n">{a.selected.size}</span>{/if}
         </button>
         <button class="primary" title={bToA} aria-label={bToA} disabled={!b.selected.size} onclick={() => app.transfer(b, a, [...b.selected])} data-testid="to-left">
           <span class="arrow l"><Icon name="left" /></span>
+          {#if b.selected.size}<span class="n">{b.selected.size}</span>{/if}
         </button>
       </div>
       <PaneView pane={b} />
@@ -73,6 +75,20 @@
   .mid button {
     padding: 6px 4px;
     display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    min-width: 26px;
+  }
+  .mid .n {
+    font-size: 0.8em;
+    line-height: 1;
+  }
+  @container (max-width: 760px) {
+    .mid button {
+      flex-direction: row;
+      padding: 3px 10px;
+    }
   }
   /* sidebar / narrow: stack panes vertically */
   @container (max-width: 760px) {

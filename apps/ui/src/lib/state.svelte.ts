@@ -50,6 +50,15 @@ export class Conn {
 
 /* ------------------------------------------------------------------ panes */
 
+let paneChanged: () => void = () => {};
+
+/** A remote location this pane showed last session; offered as a one-click reconnect. */
+export interface ResumeHint {
+  profileId: string;
+  name: string;
+  path: string;
+}
+
 export class Pane {
   index: number;
   conn = $state.raw<Conn>(undefined as unknown as Conn);
@@ -64,6 +73,8 @@ export class Pane {
   sortKey = $state<SortKey>('name');
   asc = $state(true);
   showHidden = $state(true);
+  resume = $state<ResumeHint | null>(null);
+  lastLocalPath: string | null = null;
   history: string[] = [];
   private token = 0;
 
@@ -88,9 +99,16 @@ export class Pane {
       this.sortKey = key;
       this.asc = true;
     }
+    paneChanged();
+  }
+
+  toggleHidden() {
+    this.showHidden = !this.showHidden;
+    paneChanged();
   }
 
   async setConn(conn: Conn, path?: string) {
+    if (conn.kind !== 'local') this.resume = null;
     this.conn = conn;
     this.history = [];
     this.entries = [];
@@ -111,6 +129,8 @@ export class Pane {
       this.parent = r.parent;
       this.entries = r.entries;
       this.error = null;
+      if (this.conn.kind === 'local') this.lastLocalPath = r.path;
+      paneChanged();
       if (opts.keepSelection) {
         const names = new Set(r.entries.map((e) => e.name));
         this.selected = new Set([...this.selected].filter((n) => names.has(n)));
@@ -149,6 +169,8 @@ export interface Job {
   title: string;
   fromConn: string;
   toConn: string;
+  route: string;
+  toPane: number;
   destDir: string;
   phase: 'starting' | 'scanning' | 'running' | 'done';
   scanned: number;
@@ -160,6 +182,21 @@ export interface Job {
   current: string[];
   summary?: Summary;
   startedAt: number;
+}
+
+/* ------------------------------------------------------------------ persisted ui state */
+
+interface PaneState {
+  localPath?: string | null;
+  remote?: { profileId: string; path: string } | null;
+  showHidden?: boolean;
+  sortKey?: SortKey;
+  asc?: boolean;
+}
+interface UiState {
+  panes?: PaneState[];
+  /** profile id -> last successful connect (ms) */
+  mru?: Record<string, number>;
 }
 
 /* ------------------------------------------------------------------ app */
@@ -174,7 +211,89 @@ class App {
   active = $state(0);
   profiles = $state.raw<Profile[]>([]);
   jobs = $state.raw<Job[]>([]);
+  mru = $state.raw<Record<string, number>>({});
   private jobMap = new Map<string, Job>();
+  private saveTimer: ReturnType<typeof setTimeout> | undefined;
+  private restored = false;
+
+  /** Profiles, most recently used first; never-used ones keep their saved order. */
+  get recentProfiles(): Profile[] {
+    const m = this.mru;
+    return this.profiles
+      .map((p, i) => ({ p, i }))
+      .sort((a, b) => (m[b.p.id] ?? 0) - (m[a.p.id] ?? 0) || a.i - b.i)
+      .map((x) => x.p);
+  }
+
+  private snapshot(): UiState {
+    return {
+      panes: this.panes.map((p) => ({
+        localPath: p.lastLocalPath,
+        remote:
+          p.conn && p.conn.kind !== 'local' && p.conn.profileId
+            ? { profileId: p.conn.profileId, path: p.path }
+            : p.resume
+              ? { profileId: p.resume.profileId, path: p.resume.path }
+              : null,
+        showHidden: p.showHidden,
+        sortKey: p.sortKey,
+        asc: p.asc,
+      })),
+      mru: this.mru,
+    };
+  }
+
+  saveSoon() {
+    if (!this.restored) return;
+    clearTimeout(this.saveTimer);
+    this.saveTimer = setTimeout(() => {
+      rpc.call('host.state.set', { state: this.snapshot() }).catch(() => {});
+    }, 400);
+  }
+
+  private async restore(): Promise<void> {
+    let st: UiState | null = null;
+    try {
+      st = await rpc.call<UiState | null>('host.state.get');
+    } catch {
+      /* older host: start fresh */
+    }
+    this.mru = st?.mru ?? {};
+    await Promise.all(
+      this.panes.map(async (pane, i) => {
+        const s = st?.panes?.[i];
+        if (s) {
+          pane.showHidden = s.showHidden ?? true;
+          pane.sortKey = s.sortKey ?? 'name';
+          pane.asc = s.asc ?? true;
+          const prof = s.remote && this.profiles.find((p) => p.id === s.remote!.profileId);
+          if (prof && s.remote) pane.resume = { profileId: prof.id, name: prof.name, path: s.remote.path };
+        }
+        await pane.setConn(this.local, s?.localPath ?? undefined);
+        if (pane.error && s?.localPath) await pane.setConn(this.local);
+      }),
+    );
+    this.restored = true;
+  }
+
+  /** Reconnect to the place this pane showed last session. */
+  async resumePane(pane: Pane) {
+    const hint = pane.resume;
+    const profile = hint && this.profiles.find((p) => p.id === hint.profileId);
+    if (!hint || !profile) {
+      pane.resume = null;
+      return;
+    }
+    if (await this.connectProfile(profile, pane)) {
+      await pane.open(hint.path);
+      if (pane.error) await pane.load(pane.conn.info.home);
+    }
+  }
+
+  dismissResume(pane: Pane) {
+    pane.resume = null;
+    this.saveSoon();
+  }
 
   get activePane() {
     return this.panes[this.active];
@@ -205,8 +324,10 @@ class App {
       });
       rpc.on('host.send', (e: { paths: string[] }) => void this.revealLocal(e.paths));
 
+      paneChanged = () => this.saveSoon();
+      for (const p of this.panes) p.conn = this.local;
       this.ready = true;
-      await Promise.all([this.panes[0].setConn(this.local), this.panes[1].setConn(this.local)]);
+      await this.restore();
       await rpc.call('host.ready');
     } catch (e) {
       this.fatal = errMsg(e);
@@ -267,6 +388,7 @@ class App {
         const r = await rpc.call<{ id: string; info: BackendInfo }>('conn.open', { spec });
         const conn = new Conn(r.id, r.info, profile.name, profile.id);
         this.conns = [...this.conns, conn];
+        this.mru = { ...this.mru, [profile.id]: Date.now() };
         await pane.setConn(conn);
         return true;
       } catch (e) {
@@ -474,8 +596,19 @@ class App {
   /** Copy the given entries of `from` into the current directory of `to` (or into `destDir`). */
   async transfer(from: Pane, to: Pane, names: string[], destDir: string = to.path): Promise<void> {
     if (!names.length) return;
-    const sources = names.map((n) => from.pathOf(n));
-    const fromConn = from.conn;
+    const title = names.length === 1 ? names[0] : t('transfer.nItems', { n: names.length });
+    await this.transferPaths(from.conn, to, names.map((n) => from.pathOf(n)), destDir, title);
+  }
+
+  /** Upload local absolute paths (e.g. dropped from the VS Code explorer) into `destDir` of `to`. */
+  async uploadLocal(paths: string[], to: Pane, destDir: string = to.path): Promise<void> {
+    if (!paths.length) return;
+    const base = (p: string) => p.slice(Math.max(p.lastIndexOf('\\'), p.lastIndexOf('/')) + 1);
+    const title = paths.length === 1 ? base(paths[0]) : t('transfer.nItems', { n: paths.length });
+    await this.transferPaths(this.local, to, paths, destDir, title);
+  }
+
+  private async transferPaths(fromConn: Conn, to: Pane, sources: string[], destDir: string, title: string): Promise<void> {
     const toConn = to.conn;
     if (fromConn.lost || toConn.lost) {
       toasts.show(t('err.connLost'), 'error');
@@ -490,7 +623,7 @@ class App {
         dest_dir: destDir,
       });
       if (conflicts.length) {
-        const choice = await dialogs.open<ConflictPolicy | null>(ConflictDialog, { conflicts, total: names.length });
+        const choice = await dialogs.open<ConflictPolicy | null>(ConflictDialog, { conflicts, total: sources.length });
         if (!choice) return;
         conflict = choice;
       }
@@ -502,15 +635,29 @@ class App {
         conflict,
       });
       const job = this.job(r.job);
-      job.title = names.length === 1 ? names[0] : t('transfer.nItems', { n: names.length });
+      job.title = title;
       job.fromConn = fromConn.id;
       job.toConn = toConn.id;
+      job.route = `${fromConn.name} → ${toConn.name}`;
+      job.toPane = to.index;
       job.destDir = destDir;
       this.commit(job);
       if (job.phase === 'done') for (const p of this.panes) if (p.conn.id === job.toConn && p.path === destDir) void p.refresh();
     } catch (e) {
       toasts.show(errMsg(e), 'error');
     }
+  }
+
+  /** Show a finished job's destination folder, preferring a pane already on that connection. */
+  async revealJob(job: Job) {
+    const conn = this.conns.find((c) => c.id === job.toConn);
+    if (!conn) return;
+    const target = this.panes[job.toPane];
+    const pane = target.conn === conn ? target : (this.panes.find((p) => p.conn === conn) ?? target);
+    if (pane.conn !== conn) await pane.setConn(conn, job.destDir);
+    else if (pane.path !== job.destDir) await pane.open(job.destDir);
+    else await pane.refresh();
+    this.active = pane.index;
   }
 
   private job(id: string): Job {
@@ -521,6 +668,8 @@ class App {
         title: '',
         fromConn: '',
         toConn: '',
+        route: '',
+        toPane: 1,
         destDir: '',
         phase: 'starting',
         scanned: 0,

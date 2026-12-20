@@ -3,6 +3,7 @@ import {
   baseName,
   breadcrumbs,
   dirName,
+  fileUriToPath,
   filterEntries,
   formatDuration,
   formatMode,
@@ -85,6 +86,13 @@ describe('paths', () => {
     expect(dirName('/a/b')).toBe('/a');
     expect(dirName('/a')).toBe('/');
     expect(dirName('C:\\a')).toBe('C:\\');
+  });
+  it('converts file URIs from the VS Code explorer', () => {
+    expect(fileUriToPath('file:///c%3A/Users/me/a%20b.txt', true)).toBe('c:\\Users\\me\\a b.txt');
+    expect(fileUriToPath('file:///C:/x', true)).toBe('C:\\x');
+    expect(fileUriToPath('file://server/share/f.txt', true)).toBe('\\\\server\\share\\f.txt');
+    expect(fileUriToPath('file:///home/me/%E4%B8%AD.txt', false)).toBe('/home/me/中.txt');
+    expect(fileUriToPath('vscode-remote://x/y', false)).toBeNull();
   });
   it('validates names', () => {
     expect(validName('ok name.txt')).toBe(true);

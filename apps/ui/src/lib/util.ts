@@ -120,6 +120,29 @@ export function dirName(path: string): string {
   return /^[A-Za-z]:$/.test(d) ? d + '\\' : d;
 }
 
+/** `file:///c%3A/a%20b` -> `c:\a b` (Windows) or `/a b` (POSIX). Returns null for non-file URIs. */
+export function fileUriToPath(uri: string, windows: boolean): string | null {
+  const u = uri.trim();
+  if (!u.toLowerCase().startsWith('file://')) return null;
+  let rest = u.slice('file://'.length);
+  let host = '';
+  if (!rest.startsWith('/')) {
+    const i = rest.indexOf('/');
+    host = i < 0 ? rest : rest.slice(0, i);
+    rest = i < 0 ? '/' : rest.slice(i);
+  }
+  let p: string;
+  try {
+    p = decodeURIComponent(rest);
+  } catch {
+    return null;
+  }
+  if (!windows) return host ? `//${host}${p}` : p;
+  if (host) return `\\\\${host}${p.replace(/\//g, '\\')}`;
+  if (/^\/[A-Za-z]:/.test(p)) p = p.slice(1);
+  return p.replace(/\//g, '\\');
+}
+
 /** Characters that no backend can have in one file name segment. */
 export function validName(name: string): boolean {
   return name.length > 0 && name !== '.' && name !== '..' && !/[\\/\0]/.test(name);

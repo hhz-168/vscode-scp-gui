@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 /* ---------------------------------------------------------------- helpers */
 
@@ -167,10 +168,10 @@ test('file operations, keyboard navigation and filtering', async ({ page }) => {
   await expect(row(p, '.hidden')).toHaveCount(1);
 
   // filter
-  await p.getByRole('textbox', { name: 'Filter…' }).fill('ta');
+  await p.getByRole('searchbox', { name: 'Filter…' }).fill('ta');
   await expect(p.locator('.row')).toHaveCount(1);
   await expect(row(p, 'beta.txt')).toBeVisible();
-  await p.getByRole('textbox', { name: 'Filter…' }).fill('');
+  await p.getByRole('searchbox', { name: 'Filter…' }).fill('');
 
   // keyboard: arrows, Enter to open a folder, Backspace to go up
   await row(p, 'zdir').click();
@@ -242,7 +243,7 @@ test('virtual list stays light with thousands of entries', async ({ page }) => {
   await page.keyboard.press('Home');
   await expect(row(p, 'file-00000.txt')).toBeVisible();
   // filter narrows quickly
-  await p.getByRole('textbox', { name: 'Filter…' }).fill('05999');
+  await p.getByRole('searchbox', { name: 'Filter…' }).fill('05999');
   await expect(p.locator('.row')).toHaveCount(1);
   rmSync(dir, { recursive: true, force: true });
 });
@@ -263,6 +264,116 @@ test('drag and drop between panes, also onto a folder row', async ({ page }) => 
   expect(readFileSync(join(dst, 'drag.txt'), 'utf8')).toBe('dragged');
   rmSync(src, { recursive: true, force: true });
   rmSync(dst, { recursive: true, force: true });
+});
+
+test('keyboard conveniences: type-ahead, Tab, Enter sends files, menus show shortcuts', async ({ page }) => {
+  const src = tmp('kb-src-');
+  const dst = tmp('kb-dst-');
+  for (const n of ['apple.txt', 'banana.txt', 'blueberry.txt', 'cherry.txt']) writeFileSync(join(src, n), n);
+  mkdirSync(join(src, 'box'));
+  await boot(page);
+  await goTo(page, 0, src);
+  await goTo(page, 1, dst);
+  const left = pane(page, 0);
+  const right = pane(page, 1);
+
+  await left.getByRole('listbox').focus();
+  // typing jumps; repeating a letter cycles through matches
+  await page.keyboard.type('ch');
+  await expect(row(left, 'cherry.txt')).toHaveAttribute('aria-selected', 'true');
+  await page.waitForTimeout(900);
+  await page.keyboard.press('b');
+  await expect(row(left, 'box')).toHaveAttribute('aria-selected', 'true');
+  await page.keyboard.press('b');
+  await expect(row(left, 'banana.txt')).toHaveAttribute('aria-selected', 'true');
+  await page.keyboard.press('b');
+  await expect(row(left, 'blueberry.txt')).toHaveAttribute('aria-selected', 'true');
+
+  // Enter on a file sends it to the other pane
+  await page.keyboard.press('Enter');
+  await waitJobs(page, 1);
+  expect(readFileSync(join(dst, 'blueberry.txt'), 'utf8')).toBe('blueberry.txt');
+  await expect(page.getByTestId('job')).toContainText('This computer → This computer');
+
+  // double-click a file does the same
+  await row(left, 'apple.txt').dblclick();
+  await waitJobs(page, 2);
+  expect(existsSync(join(dst, 'apple.txt'))).toBe(true);
+
+  // Escape clears the selection, Tab moves to the other pane
+  await left.getByRole('listbox').focus();
+  await page.keyboard.press('Escape');
+  await expect(left.locator('.row[aria-selected=true]')).toHaveCount(0);
+  await page.keyboard.press('Tab');
+  await expect(right).toHaveClass(/active/);
+  await expect(right.getByRole('listbox')).toBeFocused();
+
+  // context menu: multi-selection label, shortcuts, F7 new folder
+  await select(left, 'banana.txt', 'cherry.txt');
+  await row(left, 'cherry.txt').click({ button: 'right' });
+  const m = page.getByRole('menu');
+  await expect(m.getByRole('menuitem', { name: /Copy 2 items to/ })).toBeVisible();
+  await expect(m.getByRole('menuitem', { name: 'Rename' })).toContainText('F2');
+  await page.keyboard.press('Escape');
+  await expect(m).toHaveCount(0);
+  await left.getByRole('listbox').focus();
+  await page.keyboard.press('F7');
+  await page.getByRole('dialog').getByRole('textbox').fill('via-f7');
+  await page.keyboard.press('Enter');
+  await expect(row(left, 'via-f7')).toBeVisible();
+
+  // the transfer panel can jump to the destination
+  await goTo(page, 1, src);
+  await page.getByTestId('job').first().getByTitle('Show destination folder').click();
+  await expect(right.locator('.crumbs')).toHaveAttribute('title', new RegExp(dst.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  rmSync(src, { recursive: true, force: true });
+  rmSync(dst, { recursive: true, force: true });
+});
+
+test('dropping files from the VS Code explorer uploads them', async ({ page }) => {
+  const src = tmp('drop-src-');
+  const dst = tmp('drop-dst-');
+  writeFileSync(join(src, 'from explorer.txt'), 'dropped');
+  await boot(page);
+  await goTo(page, 1, dst);
+  const uri = pathToFileURL(join(src, 'from explorer.txt')).href;
+  await pane(page, 1)
+    .locator('.listwrap')
+    .evaluate((el, u) => {
+      const dt = new DataTransfer();
+      dt.setData('application/vnd.code.uri-list', u);
+      for (const type of ['dragover', 'drop']) el.dispatchEvent(new DragEvent(type, { dataTransfer: dt, bubbles: true, cancelable: true }));
+    }, uri);
+  await waitJobs(page, 1);
+  expect(readFileSync(join(dst, 'from explorer.txt'), 'utf8')).toBe('dropped');
+  rmSync(src, { recursive: true, force: true });
+  rmSync(dst, { recursive: true, force: true });
+});
+
+test('folders, sorting and hidden-file setting survive a reload', async ({ page }) => {
+  const dir = tmp('persist-');
+  writeFileSync(join(dir, '.secret'), '');
+  writeFileSync(join(dir, 'b.txt'), 'bb');
+  writeFileSync(join(dir, 'a.txt'), 'a');
+  await boot(page);
+  await goTo(page, 0, dir);
+  const p = pane(page, 0);
+  await p.getByTitle('Show hidden files').click();
+  await p.getByRole('button', { name: /^Size/ }).click();
+  await expect(row(p, '.secret')).toHaveCount(0);
+  await page.waitForTimeout(700); // state is saved debounced
+
+  await page.reload();
+  await expect(p.locator('.crumbs')).toHaveAttribute('title', new RegExp(dir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  await expect(row(p, '.secret')).toHaveCount(0);
+  await expect(p.locator('.row').first()).toHaveAttribute('data-name', 'a.txt');
+  await expect(p.getByRole('button', { name: /^Size/ })).toContainText('▲');
+
+  // restore defaults for the following tests
+  await p.getByTitle('Show hidden files').click();
+  await p.getByRole('button', { name: /^Name/ }).click();
+  await page.waitForTimeout(700);
+  rmSync(dir, { recursive: true, force: true });
 });
 
 test.describe('ssh', () => {
@@ -322,9 +433,32 @@ test.describe('ssh', () => {
     // transfer panel details
     await expect(page.getByTestId('job').first()).toContainText('file(s)');
 
-    // reload: the profile is remembered together with its password -> no prompts at all
+    // reload: the pane offers to go back where it was; the saved password means no prompts at all
+    await remote.locator('.crumbs').dblclick({ position: { x: 5, y: 5 } });
+    await remote.locator('.pathinput').fill('/home/tester/proj');
+    await remote.locator('.pathinput').press('Enter');
+    await expect(row(remote, 'deep')).toBeVisible();
+    await page.waitForTimeout(700);
     await page.reload();
     await expect(page.locator('section.pane')).toHaveCount(2);
+    const resume = page.getByTestId('resume-1');
+    await expect(resume).toContainText('e2e-ssh');
+    await expect(resume).toContainText('/home/tester/proj');
+    await resume.getByRole('button', { name: 'Reconnect' }).click();
+    await expect(page.getByTestId('conn-picker-1')).toContainText('e2e-ssh');
+    await expect(row(pane(page, 1), 'deep')).toBeVisible();
+
+    // disconnect, then reconnect with one click from the connection picker
+    await page.getByTestId('conn-picker-1').click();
+    await page.getByRole('menuitem', { name: /Disconnect/ }).click();
+    await expect(page.getByTestId('conn-picker-1')).toContainText('This computer');
+    await page.getByTestId('conn-picker-1').click();
+    await page.getByRole('menuitem', { name: /e2e-ssh.*tester@127\.0\.0\.1:2222/ }).click();
+    await expect(page.getByTestId('conn-picker-1')).toContainText('e2e-ssh');
+    await expect(row(pane(page, 1), 'proj')).toBeVisible();
+    await page.getByTestId('conn-picker-1').click();
+    await page.getByRole('menuitem', { name: /Disconnect/ }).click();
+
     await openManager(page, 1);
     await expect(page.getByRole('dialog').getByRole('button', { name: 'e2e-ssh' })).toBeVisible();
     await page.getByRole('dialog').getByRole('button', { name: 'e2e-ssh' }).click();
@@ -421,7 +555,7 @@ test.describe('docker', () => {
     await page.getByTestId('to-right').click();
     const job = page.getByTestId('job');
     await expect(job).toContainText('MB', { timeout: 20_000 });
-    await job.getByTitle('Cancel').click();
+    await job.getByTitle('Cancel', { exact: true }).click();
     await expect(page.locator('[data-testid=job][data-phase=done]')).toHaveCount(1, { timeout: 20_000 });
     await expect(job).toContainText('Cancelled');
     await page.waitForTimeout(500);

@@ -9,6 +9,11 @@
 
   const running = $derived(app.jobs.filter((j) => j.phase !== 'done').length);
   const finished = $derived(app.jobs.length - running);
+  const overall = $derived.by(() => {
+    const live = app.jobs.filter((j) => j.phase === 'running' && j.bytesTotal > 0);
+    const total = live.reduce((s, j) => s + j.bytesTotal, 0);
+    return total ? Math.floor((live.reduce((s, j) => s + j.bytesDone, 0) / total) * 100) : null;
+  });
 
   function pct(j: Job) {
     if (j.phase === 'done') return j.summary && !j.summary.cancelled && !j.summary.failed.length ? 100 : j.bytesTotal ? (j.bytesDone / j.bytesTotal) * 100 : 0;
@@ -46,6 +51,7 @@
       </button>
       <strong>{t('transfer.title')}</strong>
       <span class="muted">{t('transfer.counts', { running, done: finished })}</span>
+      {#if running && overall !== null}<span class="muted">{overall}%</span>{/if}
       <span class="grow"></span>
       {#if finished}<button onclick={() => app.clearFinished()}>{t('transfer.clear')}</button>{/if}
     </header>
@@ -56,6 +62,7 @@
           <div class="job" data-phase={j.phase} data-testid="job">
             <div class="line">
               <span class="title ellipsis" title={j.title}>{j.title || j.id}</span>
+              {#if j.route}<span class="route ellipsis" title="{j.route}: {j.destDir}">{j.route}</span>{/if}
               <span class="status ellipsis" class:bad={j.summary?.failed.length} title={status(j)}>{status(j)}</span>
               {#if j.phase !== 'done'}
                 <button class="icon" title={t('common.cancel')} onclick={() => app.cancel(j)}><Icon name="cancel" /></button>
@@ -63,6 +70,9 @@
                 <button class="icon" title={t('transfer.details')} onclick={() => (expanded[j.id] = !expanded[j.id])}><Icon name="alert" /></button>
               {:else}
                 <span class="okmark"><Icon name={j.summary?.cancelled ? 'cancel' : 'check'} /></span>
+              {/if}
+              {#if j.phase === 'done' && app.conns.some((c) => c.id === j.toConn)}
+                <button class="icon" title={t('transfer.reveal')} aria-label={t('transfer.reveal')} onclick={() => app.revealJob(j)}><Icon name="open" /></button>
               {/if}
             </div>
             <div class="bar" class:indeterminate={j.phase === 'scanning' || j.phase === 'starting'} class:err={j.summary?.failed.length}>
@@ -120,7 +130,14 @@
   }
   .title {
     font-weight: 600;
-    flex: 0 1 40%;
+    flex: 0 1 auto;
+    max-width: 40%;
+  }
+  .route {
+    flex: 0 1 auto;
+    max-width: 30%;
+    font-size: 0.9em;
+    opacity: 0.65;
   }
   .status {
     flex: 1;

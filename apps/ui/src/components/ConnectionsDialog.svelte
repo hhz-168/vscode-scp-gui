@@ -7,7 +7,11 @@
   import { t } from '../lib/i18n.svelte';
   import type { ContainerInfo, DockerProfile, Profile, SshConfigHost, SshProfile } from '../lib/types';
 
-  let { pane, close }: { pane: Pane; close: (v: unknown) => void } = $props();
+  let {
+    pane,
+    start,
+    close,
+  }: { pane: Pane; start?: 'ssh' | 'docker' | 'import'; close: (v: unknown) => void } = $props();
 
   type Draft = Profile;
 
@@ -57,7 +61,10 @@
     if (kind === 'docker') void loadContainers();
   }
 
-  edit(app.profiles.find((p) => p.id === selectedId) ?? null);
+  const initial = (() => start)();
+  if (initial === 'import') void openImport();
+  else if (initial) create(initial);
+  else edit(app.profiles.find((p) => p.id === selectedId) ?? null);
 
   async function loadContainers() {
     loadingContainers = true;
