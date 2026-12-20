@@ -279,6 +279,50 @@ impl Backend for SftpBackend {
             .map_err(|e| map_err(e, &f))
     }
 
+    async fn chmod(&self, path: &str, mode: u32, recursive: bool) -> Result<()> {
+        let path = self.normalize(path);
+        let mut attrs: Metadata = FileAttributes::empty();
+        attrs.permissions = Some(mode & 0o7777);
+        self.sftp
+            .set_metadata(path.clone(), attrs.clone())
+            .await
+            .map_err(|e| map_err(e, &path))?;
+        if !recursive {
+            return Ok(());
+        }
+        let st = self
+            .sftp
+            .symlink_metadata(path.clone())
+            .await
+            .map_err(|e| map_err(e, &path))?;
+        if !st.is_dir() {
+            return Ok(());
+        }
+        let mut dirs = vec![path];
+        while let Some(cur) = dirs.pop() {
+            let rd = self
+                .sftp
+                .read_dir(cur.clone())
+                .await
+                .map_err(|e| map_err(e, &cur))?;
+            for d in rd {
+                let full = posix::join(&cur, &d.file_name());
+                let md = d.metadata();
+                if md.is_symlink() {
+                    continue;
+                }
+                self.sftp
+                    .set_metadata(full.clone(), attrs.clone())
+                    .await
+                    .map_err(|e| map_err(e, &full))?;
+                if md.is_dir() {
+                    dirs.push(full);
+                }
+            }
+        }
+        Ok(())
+    }
+
     async fn read(&self, path: &str) -> Result<ReadHandle> {
         let path = self.normalize(path);
         let file = self
@@ -421,6 +465,12 @@ impl Backend for SshBackend {
         match self {
             Self::Sftp(b) => b.rename(from, to).await,
             Self::Scp(b) => b.rename(from, to).await,
+        }
+    }
+    async fn chmod(&self, path: &str, mode: u32, recursive: bool) -> Result<()> {
+        match self {
+            Self::Sftp(b) => b.chmod(path, mode, recursive).await,
+            Self::Scp(b) => b.chmod(path, mode, recursive).await,
         }
     }
     async fn read(&self, path: &str) -> Result<ReadHandle> {

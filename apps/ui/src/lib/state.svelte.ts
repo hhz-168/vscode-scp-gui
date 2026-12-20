@@ -16,6 +16,8 @@ import { i18n, t } from './i18n.svelte';
 import PromptDialog from '../components/PromptDialog.svelte';
 import ConfirmDialog from '../components/ConfirmDialog.svelte';
 import ConflictDialog from '../components/ConflictDialog.svelte';
+import ChmodDialog from '../components/ChmodDialog.svelte';
+import PropertiesDialog from '../components/PropertiesDialog.svelte';
 
 export const rpc = new Rpc(createTransport());
 
@@ -415,6 +417,56 @@ class App {
       toasts.show(errMsg(e), 'error');
     }
     await pane.refresh();
+  }
+
+  canChmod(pane: Pane): boolean {
+    return pane.conn.kind !== 'local' || this.platform !== 'win32';
+  }
+
+  async chmod(pane: Pane) {
+    const items = pane.selectedEntries;
+    if (!items.length) return;
+    const target = items.length === 1 ? items[0].name : t('transfer.nItems', { n: items.length });
+    const initialMode = items[0].mode ?? (items[0].kind === 'dir' ? 0o755 : 0o644);
+    const hasDir = items.some((e) => e.kind === 'dir');
+    const choice = await dialogs.open<{ mode: number; recursive: boolean } | null>(ChmodDialog, {
+      target,
+      initialMode,
+      hasDir,
+    });
+    if (!choice) return;
+    try {
+      const r = await rpc.call<{ updated: number; failed: { path: string; error: { message: string } }[] }>('fs.chmod', {
+        conn: pane.conn.id,
+        paths: items.map((e) => pane.pathOf(e.name)),
+        mode: choice.mode,
+        recursive: choice.recursive,
+      });
+      for (const f of r.failed) toasts.show(`${f.path}: ${f.error.message}`, 'error');
+      if (r.updated > 0 && !r.failed.length) toasts.show(t('chmod.done'), 'success', 2000);
+    } catch (e) {
+      toasts.show(errMsg(e), 'error');
+    }
+    await pane.refresh();
+  }
+
+  async properties(pane: Pane, entry?: Entry) {
+    const target = entry ?? pane.selectedEntries[0];
+    if (!target) return;
+    const fullPath = pane.pathOf(target.name);
+    let fresh = target;
+    try {
+      fresh = await rpc.call<Entry>('fs.stat', { conn: pane.conn.id, path: fullPath });
+    } catch {
+      /* fall back to listing entry */
+    }
+    await dialogs.open(PropertiesDialog, {
+      entry: fresh,
+      fullPath,
+      connName: pane.conn.name,
+      canChmod: this.canChmod(pane),
+      onChmod: () => void this.chmod(pane),
+    });
   }
 
   /* ---------------------------------------------------------- transfers */

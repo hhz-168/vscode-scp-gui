@@ -148,9 +148,11 @@
       },
       { separator: true, label: '' },
       { label: t('op.rename'), disabled: n !== 1, action: () => app.rename(pane) },
+      { label: t('op.chmod'), disabled: !app.canChmod(pane), action: () => app.chmod(pane) },
       { label: t('op.delete'), danger: true, action: () => app.remove(pane) },
       { separator: true, label: '' },
       { label: t('menu.copyPath'), action: () => copyPath(pane.pathOf(entry.name)) },
+      { label: t('op.properties'), disabled: n !== 1, action: () => app.properties(pane, entry) },
       { label: t('op.newFolder'), action: () => app.newFolder(pane) },
       { label: t('op.refresh'), action: () => pane.refresh() },
     ]);

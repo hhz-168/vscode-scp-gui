@@ -33,6 +33,13 @@ pub trait Backend: Send + Sync {
     async fn remove(&self, path: &str, recursive: bool) -> Result<()>;
     /// Rename; fails with `AlreadyExists` if `to` exists.
     async fn rename(&self, from: &str, to: &str) -> Result<()>;
+    /// Change POSIX permission bits (e.g. `0o755`).
+    async fn chmod(&self, _path: &str, _mode: u32, _recursive: bool) -> Result<()> {
+        Err(crate::error::Error::new(
+            crate::error::ErrorCode::Unsupported,
+            "Changing permissions is not supported on this backend",
+        ))
+    }
 
     async fn read(&self, path: &str) -> Result<ReadHandle>;
     /// Create/truncate `path` and fill it with exactly `meta.size` bytes from `reader`.

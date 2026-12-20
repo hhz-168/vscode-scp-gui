@@ -417,6 +417,20 @@ impl Backend for DockerBackend {
         Ok(())
     }
 
+    async fn chmod(&self, path: &str, mode: u32, recursive: bool) -> Result<()> {
+        let path = self.normalize(path);
+        let mode_str = format!("{:o}", mode & 0o7777);
+        let out = if recursive {
+            self.run(&["chmod", "-R", &mode_str, "--", &path]).await?
+        } else {
+            self.run(&["chmod", &mode_str, "--", &path]).await?
+        };
+        if out.code != 0 {
+            return Err(Self::cmd_failed("chmod", &out));
+        }
+        Ok(())
+    }
+
     async fn rename(&self, from: &str, to: &str) -> Result<()> {
         let (f, t) = (self.normalize(from), self.normalize(to));
         if self.path_stat(&t).await.is_ok() {

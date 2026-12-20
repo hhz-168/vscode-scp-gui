@@ -413,6 +413,22 @@ impl Backend for ScpBackend {
         Ok(())
     }
 
+    async fn chmod(&self, path: &str, mode: u32, recursive: bool) -> Result<()> {
+        let path = self.normalize(path);
+        let flag = if recursive { "-R " } else { "" };
+        let o = self
+            .exec(&format!(
+                "chmod {flag}{:o} -- {}",
+                mode & 0o7777,
+                shell_quote(&path)
+            ))
+            .await?;
+        if o.code != 0 {
+            return Err(map_remote_err(&o.stderr, &path));
+        }
+        Ok(())
+    }
+
     async fn read(&self, path: &str) -> Result<ReadHandle> {
         let path = self.normalize(path);
         let ch = self.open_channel(&path).await?;

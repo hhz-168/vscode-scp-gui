@@ -53,6 +53,15 @@ struct RenameParams {
 }
 
 #[derive(Deserialize)]
+struct ChmodParams {
+    conn: String,
+    paths: Vec<String>,
+    mode: u32,
+    #[serde(default)]
+    recursive: bool,
+}
+
+#[derive(Deserialize)]
 struct PreflightParams {
     from: String,
     to: String,
@@ -173,6 +182,20 @@ pub(crate) async fn dispatch(s: &Server, method: &str, params: Value) -> Result<
             let p: RenameParams = parse(params)?;
             s.backend(&p.conn)?.rename(&p.from, &p.to).await?;
             Ok(Value::Null)
+        }
+
+        "fs.chmod" => {
+            let p: ChmodParams = parse(params)?;
+            let b = s.backend(&p.conn)?;
+            let mut failed = Vec::new();
+            let mut updated = 0u64;
+            for path in &p.paths {
+                match b.chmod(path, p.mode, p.recursive).await {
+                    Ok(()) => updated += 1,
+                    Err(e) => failed.push(json!({ "path": path, "error": e })),
+                }
+            }
+            Ok(json!({ "updated": updated, "failed": failed }))
         }
 
         "transfer.preflight" => {
