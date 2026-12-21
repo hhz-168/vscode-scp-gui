@@ -1,3 +1,5 @@
+#[cfg(not(windows))]
+use crate::backend::posix;
 use crate::backend::{Backend, BoxRead, ReadHandle};
 use crate::error::{Error, ErrorCode, Result};
 use crate::io::copy;

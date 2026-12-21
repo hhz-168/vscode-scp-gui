@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Rust tests (unit + local e2e)
+        run: cargo test --workspace -- --skip e2e_ssh --skip e2e_docker
+
+      - name: UI typecheck and unit tests
+        run: |
+          npm run check -w apps/ui
+          npm test -w apps/ui
+
+      - name: Build engine for extension host tests
+        run: cargo build --release -p scpgui-server
+
+      - name: Extension host tests
+        run: npm test -w apps/vscode
+
+      - name: Package platform VSIX
+        run: npm run package -w apps/vscode
+
+      - name: Upload VSIX artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vsix-${{ matrix.os }}
+          path: dist/*.vsix
+          if-no-files-found: error
