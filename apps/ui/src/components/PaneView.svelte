@@ -317,7 +317,7 @@
     if (!dt.types.includes(MIME)) {
       const paths = droppedLocalPaths(dt);
       if (paths.length) await app.uploadLocal(paths, pane, dest);
-      else toasts.show(t('drop.shiftHint'), 'info', 6000);
+      else toasts.show(t('drop.explorerHint'), 'info', 6000);
       return;
     }
     let payload: { pane: number; names: string[] };
