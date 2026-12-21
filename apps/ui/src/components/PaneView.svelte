@@ -280,17 +280,11 @@
     if (e.dataTransfer) e.dataTransfer.effectAllowed = 'copy';
   }
   const URI_TYPES = ['application/vnd.code.uri-list', 'text/uri-list'];
-  const CODE_TYPES = ['resourceurls', 'codefiles'];
   function accepts(e: DragEvent) {
     const types = e.dataTransfer?.types ?? [];
-    return (
-      types.includes(MIME) ||
-      types.includes('Files') ||
-      URI_TYPES.some((x) => types.includes(x)) ||
-      CODE_TYPES.some((x) => types.includes(x))
-    );
+    return types.includes(MIME) || types.includes('Files') || URI_TYPES.some((x) => types.includes(x));
   }
-  /** Local paths from a drag out of the VS Code explorer, OS file manager, or anything offering file:// URIs. */
+  /** Local paths from a drag out of the VS Code explorer (or anything offering file:// URIs). */
   function droppedLocalPaths(dt: DataTransfer): string[] {
     const windows = app.platform === 'win32';
     for (const type of URI_TYPES) {
@@ -301,41 +295,6 @@
         .filter((l) => l && !l.startsWith('#'))
         .map((l) => fileUriToPath(l, windows))
         .filter((p): p is string => !!p);
-      if (paths.length) return paths;
-    }
-    const resUrls = dt.getData('resourceurls');
-    if (resUrls) {
-      try {
-        const arr = JSON.parse(resUrls);
-        if (Array.isArray(arr)) {
-          const paths = arr
-            .filter((x): x is string => typeof x === 'string')
-            .map((u) => fileUriToPath(u, windows))
-            .filter((p): p is string => !!p);
-          if (paths.length) return paths;
-        }
-      } catch {
-        // ignore malformed JSON
-      }
-    }
-    const codeFiles = dt.getData('codefiles');
-    if (codeFiles) {
-      try {
-        const arr = JSON.parse(codeFiles);
-        if (Array.isArray(arr)) {
-          const paths = arr.filter((x): x is string => typeof x === 'string' && x.length > 0);
-          if (paths.length) return paths;
-        }
-      } catch {
-        // ignore malformed JSON
-      }
-    }
-    if (dt.files?.length) {
-      const paths: string[] = [];
-      for (const f of Array.from(dt.files)) {
-        const p = (f as File & { path?: string }).path;
-        if (typeof p === 'string' && p.length > 0) paths.push(p);
-      }
       if (paths.length) return paths;
     }
     return [];
