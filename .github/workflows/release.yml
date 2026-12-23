@@ -52,7 +52,8 @@ jobs:
 
   release:
     needs: package
-    if: startsWith(github.ref, 'refs/tags/v')
+    # macOS runners are sometimes never acquired; publish whatever platforms were packaged
+    if: always() && startsWith(github.ref, 'refs/tags/v') && needs.package.result != 'skipped'
     runs-on: ubuntu-latest
     permissions:
       contents: write
