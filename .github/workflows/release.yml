@@ -8,6 +8,7 @@ on:
 
 permissions:
   contents: write
+  id-token: write
 
 jobs:
   package:
@@ -33,7 +34,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
 
       - name: Install npm dependencies
@@ -49,17 +50,18 @@ jobs:
           path: dist/*.vsix
           if-no-files-found: error
 
-      - name: Publish to VS Code Marketplace (if VSCE_PAT is set)
-        if: startsWith(github.ref, 'refs/tags/v') && env.VSCE_PAT != ''
-        env:
-          VSCE_PAT: ${{ secrets.VSCE_PAT }}
-        run: npx @vscode/vsce publish --packagePath dist/*.vsix --pat "$VSCE_PAT"
-
   release:
     needs: package
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
     steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
       - name: Download all VSIX artifacts
         uses: actions/download-artifact@v4
         with:
@@ -71,3 +73,10 @@ jobs:
         with:
           files: artifacts/*.vsix
           generate_release_notes: true
+
+      - name: Publish to VS Code Marketplace (OIDC Trusted Publishing)
+        run: |
+          for f in artifacts/*.vsix; do
+            echo "Publishing $f ..."
+            npx -y @vscode/vsce@latest publish --packagePath "$f" --oidc
+          done
