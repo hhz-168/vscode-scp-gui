@@ -139,3 +139,19 @@ jobs:
             echo "Publishing $f ..."
             npx -y @vscode/vsce@latest publish --packagePath "$f" --oidc
           done
+
+      # Cursor, VSCodium, Gitpod and other forks read Open VSX, not the Microsoft Marketplace.
+      # Needs the OVSX_PAT secret (an Open VSX access token for the `houzin` namespace); skipped when missing.
+      - name: Publish to Open VSX (for Cursor)
+        if: ${{ !contains(github.ref_name, '-') }}
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: |
+          if [ -z "$OVSX_PAT" ]; then
+            echo "OVSX_PAT is not set; skipping Open VSX publish"
+            exit 0
+          fi
+          for f in artifacts/*.vsix; do
+            echo "Publishing $f to Open VSX ..."
+            npx -y ovsx publish "$f" -p "$OVSX_PAT"
+          done
