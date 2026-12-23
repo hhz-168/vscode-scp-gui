@@ -4,6 +4,17 @@ Dual-pane file transfer inside VS Code between **your computer**, **SSH servers 
 
 Version 1.0 is a ground-up rewrite that unifies [`vscode-scp-gui`](https://github.com/hhz-168/vscode-scp-gui) and [`container-file-gui`](https://github.com/hhz-168/container-file-gui) into a single extension: the transfer engine is written in **Rust**, the UI in **Svelte**.
 
+## Screenshots
+
+### Dual-Pane File Transfer (Local ⇄ SSH / Docker)
+![Dual-Pane File Transfer](https://raw.githubusercontent.com/hhz-168/vscode-scp-gui/main/docs/screenshots/dual-pane.png)
+
+### Quick Connect (Saved Profiles, SSH & Docker Containers)
+![Quick Connect](https://raw.githubusercontent.com/hhz-168/vscode-scp-gui/main/docs/screenshots/quick-connect.png)
+
+### Context Menu (Edit in VS Code, Permissions, Properties)
+![Context Menu](https://raw.githubusercontent.com/hhz-168/vscode-scp-gui/main/docs/screenshots/context-menu.png)
+
 ## Features
 
 - **One UI, three kinds of places** – local disk, SSH (SFTP / automatic SCP fallback), and Docker containers; every combination works as source and destination.

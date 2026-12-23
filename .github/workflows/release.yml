@@ -18,10 +18,27 @@ jobs:
         include:
           - os: windows-latest
             target: win32-x64
-          - os: ubuntu-latest
-            target: linux-x64
           - os: macos-latest
             target: darwin-arm64
+          - os: macos-latest
+            target: darwin-x64
+            cargo_target: x86_64-apple-darwin
+          # Linux engines are pinned to glibc 2.28, the same minimum as VS Code itself
+          - os: ubuntu-latest
+            target: linux-x64
+            cargo_target: x86_64-unknown-linux-gnu.2.28
+            zig: true
+            smoke: linux/amd64
+          - os: ubuntu-latest
+            target: linux-arm64
+            cargo_target: aarch64-unknown-linux-gnu.2.28
+            zig: true
+            smoke: linux/arm64
+          - os: ubuntu-latest
+            target: linux-armhf
+            cargo_target: armv7-unknown-linux-gnueabihf.2.28
+            zig: true
+            smoke: linux/arm/v7
 
     runs-on: ${{ matrix.os }}
 
@@ -30,7 +47,25 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      - name: Add Rust target
+        if: matrix.cargo_target
+        shell: bash
+        run: rustup target add "${CARGO_TARGET%.*.*}"
+        env:
+          CARGO_TARGET: ${{ matrix.cargo_target }}
+
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - uses: actions/setup-python@v5
+        if: matrix.zig
+        with:
+          python-version: '3.12'
+
+      - name: Install cargo-zigbuild
+        if: matrix.zig
+        run: pip install cargo-zigbuild
 
       - uses: actions/setup-node@v4
         with:
@@ -42,6 +77,26 @@ jobs:
 
       - name: Package platform VSIX
         run: npm run package -w apps/vscode
+        env:
+          SCPGUI_VSCE_TARGET: ${{ matrix.target }}
+          SCPGUI_CARGO_TARGET: ${{ matrix.cargo_target }}
+          SCPGUI_CARGO_CMD: ${{ matrix.zig && 'zigbuild' || 'build' }}
+
+      - uses: docker/setup-qemu-action@v3
+        if: matrix.smoke && matrix.smoke != 'linux/amd64'
+
+      - name: Smoke test the engine on Debian 10 (glibc 2.28)
+        if: matrix.smoke
+        run: |
+          out=$(printf '{"id":1,"method":"ping","params":{}}\n' | docker run -i --rm --platform ${{ matrix.smoke }} -v "$PWD/apps/vscode/bin:/b:ro" debian:buster /b/scpgui-core)
+          echo "$out"
+          echo "$out" | grep -q '"id":1'
+
+      - name: Check the Intel macOS engine
+        if: matrix.target == 'darwin-x64'
+        run: |
+          file apps/vscode/bin/scpgui-core
+          file apps/vscode/bin/scpgui-core | grep -q x86_64
 
       - name: Upload VSIX artifact
         uses: actions/upload-artifact@v4
@@ -74,8 +129,11 @@ jobs:
         with:
           files: artifacts/*.vsix
           generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
 
+      # tags like v1.2.3-rc.1 only produce a GitHub pre-release
       - name: Publish to VS Code Marketplace (OIDC Trusted Publishing)
+        if: ${{ !contains(github.ref_name, '-') }}
         run: |
           for f in artifacts/*.vsix; do
             echo "Publishing $f ..."
