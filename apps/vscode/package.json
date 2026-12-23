@@ -1,13 +1,13 @@
 {
   "name": "vscode-scp-gui",
-  "displayName": "VS Code SFTP & SCP GUI",
-  "description": "Dual-pane file transfer between your computer, SSH servers (SFTP) and Docker containers. Rust powered.",
+  "displayName": "VS Code SFTP / SCP & Docker GUI",
+  "description": "Dual-pane file transfer between your computer, SSH servers (SFTP/SCP) and Docker containers. Rust powered.",
   "version": "1.0.0",
   "publisher": "houzin",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/houzin/vscode-scp-gui"
+    "url": "https://github.com/hhz-168/vscode-scp-gui"
   },
   "engines": {
     "vscode": "^1.85.0"
@@ -20,7 +20,9 @@
     "scp",
     "ssh",
     "docker",
+    "container",
     "file transfer",
+    "dual-pane",
     "remote"
   ],
   "icon": "resources/icon.png",
