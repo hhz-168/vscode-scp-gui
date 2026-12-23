@@ -1,5 +1,11 @@
 # VS Code SFTP / SCP & Docker GUI
 
+[![Visual Studio Marketplace](https://img.shields.io/visual-studio-marketplace/v/houzin.vscode-scp-gui?label=VS%20Code%20Marketplace)](https://marketplace.visualstudio.com/items?itemName=houzin.vscode-scp-gui)
+[![Installs](https://img.shields.io/visual-studio-marketplace/i/houzin.vscode-scp-gui)](https://marketplace.visualstudio.com/items?itemName=houzin.vscode-scp-gui)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
+> **Install from VS Code Marketplace**: [VS Code SFTP / SCP & Docker GUI (`houzin.vscode-scp-gui`)](https://marketplace.visualstudio.com/items?itemName=houzin.vscode-scp-gui)
+
 Dual-pane file transfer inside VS Code between **your computer**, **SSH servers (SFTP with automatic SCP fallback)**, and **Docker containers** — including direct server ⇄ container transfers without staging files on your local disk.
 
 Version 1.0 is a ground-up rewrite that unifies [`vscode-scp-gui`](https://github.com/hhz-168/vscode-scp-gui) and [`container-file-gui`](https://github.com/hhz-168/container-file-gui) into a single extension powered by **Rust** and **Svelte 5**.
