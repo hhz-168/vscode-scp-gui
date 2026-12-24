@@ -2,7 +2,7 @@
   "name": "vscode-scp-gui",
   "displayName": "VS Code SFTP / SCP & Docker GUI",
   "description": "Dual-pane file transfer between your computer, SSH servers (SFTP/SCP) and Docker containers. Rust powered.",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "publisher": "houzin",
   "license": "MIT",
   "repository": {
